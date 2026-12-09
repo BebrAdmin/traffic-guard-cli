@@ -38,10 +38,14 @@ func registerCommands(root, full, uninstall *cobra.Command) {
 		root.AddCommand(command)
 		return command
 	}
-	simple("menu", "Open the interactive console", maintenance, func(cmd *cobra.Command) error { return runMenu(cmd, nil) })
+	simple("menu", "Open the interactive console", maintenance, func(cmd *cobra.Command) error { return runMenu(cmd, nil) }).Hidden = true
 	simple("version", "Show the installed version", maintenance, func(cmd *cobra.Command) error { fmt.Fprintln(cmd.OutOrStdout(), version); return nil })
 	simple("presets", "List available presets", presetGroup, func(cmd *cobra.Command) error {
-		fmt.Fprintln(cmd.OutOrStdout(), "antiscanner    Antiscanner\ngovernment     Government networks\ncomprehensive Both public feeds\ncustom        User sources (-u URL)")
+		view := outputConsole(cmd.OutOrStdout())
+		view.heading("PROFILES")
+		for _, name := range []string{"antiscanner", "government", "comprehensive", "custom"} {
+			view.field(name, profileName(name))
+		}
 		return nil
 	})
 	var sources []string
@@ -74,6 +78,7 @@ func registerCommands(root, full, uninstall *cobra.Command) {
 	start.Flags().StringSliceVarP(&sources, "urls", "u", nil, "Custom sources (repeatable)")
 	start.Flags().BoolVarP(&logging, "enable-logging", "l", true, "Enable packet logging (use =false to disable)")
 	start.Flags().BoolVar(&runtimeOnly, "runtime-only", false, "Apply live rules only; scheduled logging requires systemd")
+	start.ValidArgs = []string{"antiscanner", "government", "comprehensive", "custom"}
 	root.AddCommand(start)
 	simple("stop", "Detach live protection while retaining the profile and boot settings", protection, func(*cobra.Command) error { return stop() })
 	for _, action := range []string{"restart", "update"} {
@@ -119,9 +124,23 @@ func savedPreset() string {
 }
 func printStatus(out io.Writer, detailed bool) {
 	snapshot := firewall(false).Status()
-	fmt.Fprintf(out, "TrafficGuard %s\nProtection: %s\nIPv4: %s (%s entries)\nIPv6: %s (%s entries)\nAutostart: %s\nPacket logging rules: %s\nSaved preset: %s\n",
-		version, snapshot.Protection, snapshot.IPv4.State, snapshot.IPv4.Entries, snapshot.IPv6.State, snapshot.IPv6.Entries, snapshot.Autostart, snapshot.Logging, savedPreset())
-	fmt.Fprintf(out, "Log delivery: %s\n", snapshot.Delivery)
+	view := outputConsole(out)
+	fmt.Fprintf(out, "TrafficGuard %s\n", version)
+	view.heading("PROTECTION")
+	view.field("Protection", snapshot.Protection)
+	for i, family := range []service.FamilyStatus{snapshot.IPv4, snapshot.IPv6} {
+		key := fmt.Sprintf("IPv%d", []int{4, 6}[i])
+		if family.Entries != "Unavailable" {
+			view.field(key, family.State, family.Entries+" entries")
+		} else {
+			view.field(key, family.State)
+		}
+	}
+	view.field("Autostart", snapshot.Autostart)
+	view.field("Saved preset", savedPreset())
+	view.heading("LOGGING")
+	view.field("Packet logging", snapshot.Logging)
+	view.field("Log delivery", snapshot.Delivery)
 	if detailed {
 		firewall(false).PrintAggregator(out, snapshot.Timer, snapshot.Aggregator)
 		snapshot.Move = firewall(false).Unit("antiscan-move-rules.service")
@@ -140,7 +159,7 @@ func printStatus(out io.Writer, detailed bool) {
 			fmt.Fprintf(out, "Saved sources: %d\nSaved logging: %s\nRuntime-only profile: %t\n", len(saved.URLs), enabledWord(saved.Logging), saved.RuntimeOnly)
 		}
 	} else {
-		fmt.Fprintf(out, "Aggregator: %s\n", service.AggregatorState(snapshot.Timer, snapshot.Aggregator))
+		view.field("Aggregator", service.AggregatorState(snapshot.Timer, snapshot.Aggregator))
 	}
 	for _, warning := range snapshot.Warnings {
 		fmt.Fprintln(out, "Warning:", warning)

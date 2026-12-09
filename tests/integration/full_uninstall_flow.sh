@@ -207,7 +207,7 @@ run_full_install() {
 
   local status
   status=$("$BIN_PATH" status --verbose)
-  [[ $status == *"Autostart: Enabled"* ]] || fail "expected boot restoration after full"
+  grep -Eq "^ +Autostart +Enabled$" <<<"$status" || fail "expected boot restoration after full"
 }
 
 run_uninstall_without_log_removal() {
@@ -273,13 +273,13 @@ run_cli_lifecycle() {
   "$BIN_PATH" stop
   local status
   status=$("$BIN_PATH" status)
-  [[ $status == *"Protection: Inactive"* && $status == *"Autostart: Enabled"* ]] ||
+  { grep -Eq "^ +Protection +Inactive$" <<<"$status" && grep -Eq "^ +Autostart +Enabled$" <<<"$status"; } ||
     fail "stop did not preserve the boot state"
   "$BIN_PATH" restart
   "$BIN_PATH" disable
   "$BIN_PATH" update
   status=$("$BIN_PATH" status)
-  [[ $status == *"Protection: Active"* && $status == *"Autostart: Disabled"* ]] ||
+  { grep -Eq "^ +Protection +Active$" <<<"$status" && grep -Eq "^ +Autostart +Disabled$" <<<"$status"; } ||
     fail "update changed the independent boot setting"
   if "$BIN_PATH" full -u "file://$tmp/feed" -u "file://$tmp/invalid"; then
     fail "a partially invalid download was accepted"

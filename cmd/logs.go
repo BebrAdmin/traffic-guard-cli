@@ -35,6 +35,7 @@ func logCommand(aggregator bool) *cobra.Command {
 		}}
 	if !aggregator {
 		cmd.GroupID = "monitoring"
+		cmd.ValidArgs = []string{"aggregate", "ipv4", "ipv6", "service"}
 	}
 	cmd.Flags().IntVarP(&count, "lines", "n", 50, "Number of recent lines")
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Continue streaming until interrupted")

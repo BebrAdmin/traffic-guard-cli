@@ -140,6 +140,26 @@ install_binary() {
     fi
 }
 
+install_completion() {
+    local dir=/usr/share/bash-completion/completions
+    local target="$dir/traffic-guard" temp
+    if ! mkdir -p "$dir" || ! temp=$(mktemp "$dir/.traffic-guard.XXXXXXXX"); then
+        log_warn "Не удалось подготовить каталог Bash completion."
+        return 0
+    fi
+    if { printf '# Installed by TrafficGuard CLI\n'; "$INSTALL_DIR/$BINARY_NAME" completion bash; } >"$temp" &&
+       chmod 0644 "$temp" && mv -fT -- "$temp" "$target"; then
+        if [ -r /usr/share/bash-completion/bash_completion ]; then
+            log_info "Bash completion установлен. Откройте новую сессию Bash с включённым bash-completion."
+        else
+            log_info "Bash completion установлен. Для загрузки подсказок нужен активный bash-completion."
+        fi
+    else
+        rm -f -- "$temp"
+        log_warn "Не удалось установить Bash completion."
+    fi
+}
+
 # Проверка установки
 verify_installation() {
     if command -v ${BINARY_NAME} &> /dev/null; then
@@ -233,6 +253,8 @@ main() {
         downloaded=$(download_binary "$platform") || exit 1
         install_binary "$downloaded"
     fi
+
+    install_completion
 
     # Проверка
     if verify_installation; then

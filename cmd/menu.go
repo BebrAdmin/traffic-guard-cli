@@ -4,21 +4,67 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/mattn/go-isatty"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/dotX12/traffic-guard/internal/service"
 	"github.com/spf13/cobra"
 )
 
 type console struct {
-	cmd   *cobra.Command
-	in    *bufio.Reader
-	out   io.Writer
-	color bool
+	cmd        *cobra.Command
+	in         *bufio.Reader
+	out        io.Writer
+	color      bool
+	alternate  bool
+	interrupts chan os.Signal
 }
+
+func outputConsole(out io.Writer) console {
+	file, ok := out.(*os.File)
+	term := os.Getenv("TERM")
+	_, plain := os.LookupEnv("NO_COLOR")
+	ansi := ok && (isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd())) && term != "" && term != "dumb"
+	return console{out: out, color: ansi && !plain, alternate: ansi}
+}
+func (c console) screen(code string) {
+	if c.alternate {
+		fmt.Fprint(c.out, code)
+	}
+}
+func (c console) redraw() { c.screen("\x1b[2J\x1b[H") }
+func (c console) external(run func() error) error {
+	c.screen("\x1b[?1049l")
+	defer c.screen("\x1b[?1049h")
+	return run()
+}
+func (c console) result(title string, run func() error) error {
+	return c.external(func() error {
+		c.heading(title)
+		if err := run(); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, exitMenu) {
+				return err
+			}
+			fmt.Fprintln(c.cmd.ErrOrStderr(), c.paint("31", "Error: ")+err.Error())
+		}
+		_, err := readLine(c.in, c.out, "\n Press Enter to return... ")
+		return err
+	})
+}
+func (c console) viewLogs(stream string) error {
+	return c.external(func() error {
+		signal.Stop(c.interrupts)
+		err := showLogs(c.cmd, stream, 50, true)
+		signal.Notify(c.interrupts, os.Interrupt, syscall.SIGTERM)
+		return err
+	})
+}
+
 type choice struct {
 	label       string
 	detail      string
@@ -35,17 +81,21 @@ func (c console) paint(code, value string) string {
 	return "\x1b[" + code + "m" + value + "\x1b[0m"
 }
 func (c console) heading(value string) { fmt.Fprintln(c.out, "\n"+c.paint("36", value)) }
-func (c console) field(key, value string) {
+func (c console) field(key, value string, detail ...string) {
 	shade := "90"
 	switch value {
-	case "Active", "Enabled", "Healthy":
+	case "Active", "Enabled", "Healthy", "Success":
 		shade = "32"
-	case "Partial", "Pending":
+	case "Partial", "Pending", "Unknown", "Warning":
 		shade = "33"
-	case "Failed":
+	case "Failed", "Error":
 		shade = "31"
 	}
-	fmt.Fprintf(c.out, " %-16s %s\n", key, c.paint(shade, value))
+	fmt.Fprintf(c.out, " %-16s %s", key, c.paint(shade, value))
+	if len(detail) > 0 {
+		fmt.Fprint(c.out, " ("+detail[0]+")")
+	}
+	fmt.Fprintln(c.out)
 }
 func (c console) pick(items []choice, back string) (int, error) {
 	for index, item := range items {
@@ -77,6 +127,7 @@ func (c console) readChoice(max int) (int, error) {
 }
 func (c console) submenu(title string, items []choice) error {
 	for {
+		c.redraw()
 		c.heading(title)
 		fmt.Fprintln(c.out)
 		n, err := c.pick(items, "Back")
@@ -87,7 +138,9 @@ func (c console) submenu(title string, items []choice) error {
 			if errors.Is(err, io.EOF) || errors.Is(err, exitMenu) {
 				return err
 			}
-			fmt.Fprintln(c.cmd.ErrOrStderr(), err)
+			if err = c.result("TrafficGuard", func() error { return err }); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -105,7 +158,7 @@ func (c console) applyProfile(p profile) error {
 	if err != nil || !yes {
 		return err
 	}
-	return apply(p)
+	return c.result("Apply protection profile", func() error { return apply(p) })
 }
 func profileName(name string) string {
 	switch name {
@@ -128,6 +181,7 @@ func enabledWord(value bool) string {
 	return "Disabled"
 }
 func (c console) profileMenu() error {
+	c.redraw()
 	c.heading("Protection profile")
 	fmt.Fprintln(c.out, " Current:", savedPreset())
 	options := []choice{}
@@ -173,6 +227,7 @@ func (c console) profileMenu() error {
 	return options[idx-1].run()
 }
 func (c console) stopMenu() error {
+	c.redraw()
 	c.heading("Stop protection")
 	items := []choice{
 		{label: "Stop temporarily", detail: "Keep automatic restoration", run: stop},
@@ -187,11 +242,12 @@ func (c console) stopMenu() error {
 	if err != nil || !yes {
 		return err
 	}
-	return item.run()
+	return c.result(item.label, item.run)
 }
 func (c console) bootMenu() error {
 	for {
 		state := firewall(false).Status().Autostart
+		c.redraw()
 		c.heading("Autostart")
 		fmt.Fprintln(c.out, " State:", state)
 		var items []choice
@@ -202,10 +258,10 @@ func (c console) bootMenu() error {
 				if err != nil || !yes {
 					return err
 				}
-				return setBoot(false)
+				return c.result("Disable autostart", func() error { return setBoot(false) })
 			}})
 		case "Disabled":
-			items = append(items, choice{label: "Enable autostart", run: func() error { return setBoot(true) }})
+			items = append(items, choice{label: "Enable autostart", run: func() error { return c.result("Enable autostart", func() error { return setBoot(true) }) }})
 		}
 		idx, err := c.pick(items, "Back")
 		if err != nil || idx == 0 {
@@ -221,9 +277,9 @@ func (c console) logsMenu() error {
 	for _, stream := range []struct{ name, key string }{
 		{"Aggregated statistics (CSV)", "aggregate"}, {"IPv4 packet logs", "ipv4"}, {"IPv6 packet logs", "ipv6"}, {"Aggregator journal", "service"},
 	} {
-		items = append(items, choice{label: stream.name, run: func() error { return showLogs(c.cmd, stream.key, 50, true) }})
+		items = append(items, choice{label: stream.name, run: func() error { return c.viewLogs(stream.key) }})
 	}
-	items = append(items, choice{label: "Aggregator status", run: func() error { aggregatorStatus(c.out); return nil }})
+	items = append(items, choice{label: "Aggregator status", run: func() error { return c.result("Aggregator", func() error { aggregatorStatus(c.out); return nil }) }})
 	return c.submenu("Logs", items)
 }
 func (c console) maintenanceMenu() error {
@@ -233,7 +289,7 @@ func (c console) maintenanceMenu() error {
 			if err != nil || !yes {
 				return err
 			}
-			return cleanup(false, false)
+			return c.result("Reset protection", func() error { return cleanup(false, false) })
 		}},
 		{label: "Completely remove TrafficGuard", detail: "Remove protection and the program", destructive: true, run: func() error {
 			logs, err := c.confirm(" Also delete TrafficGuard logs?")
@@ -271,20 +327,40 @@ func runMenu(cmd *cobra.Command, _ []string) error {
 	if !terminal(cmd) {
 		return cmd.Root().Help()
 	}
-	_, plain := os.LookupEnv("NO_COLOR")
-	term := os.Getenv("TERM")
-	c := console{cmd: cmd, in: bufio.NewReader(cmd.InOrStdin()), out: cmd.OutOrStdout(), color: !plain && term != "" && term != "dumb"}
+	c := outputConsole(cmd.OutOrStdout())
+	c.cmd, c.in = cmd, bufio.NewReader(cmd.InOrStdin())
+	c.interrupts = make(chan os.Signal, 1)
+	signal.Notify(c.interrupts, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(c.interrupts)
+	done := make(chan struct{})
+	defer close(done)
+	c.screen("\x1b[?1049h")
+	defer c.screen("\x1b[?1049l")
+	go func() {
+		select {
+		case sig := <-c.interrupts:
+			c.screen("\x1b[?1049l")
+			if sig == syscall.SIGTERM {
+				os.Exit(143)
+			}
+			os.Exit(130)
+		case <-done:
+		}
+	}()
 	items := []choice{
 		{label: "Apply protection profile", run: c.profileMenu},
 		{label: "Stop protection", run: c.stopMenu},
-		{label: "Update blocklists", run: reapply},
+		{label: "Update blocklists", run: func() error { return c.result("Update blocklists", reapply) }},
 		{label: "Manage autostart", run: c.bootMenu},
-		{label: "Detailed status", run: func() error { printStatus(c.out, true); return nil }},
+		{label: "Detailed status", run: func() error {
+			return c.result("Detailed status", func() error { printStatus(c.out, true); return nil })
+		}},
 		{label: "View logs", run: c.logsMenu},
-		{label: "Diagnostics", run: func() error { return diagnose(c.out, false) }},
+		{label: "Diagnostics", run: func() error { return c.result("Diagnostics", func() error { return diagnose(c.out, false) }) }},
 		{label: "Reset / Uninstall", destructive: true, run: c.maintenanceMenu},
 	}
 	for {
+		c.redraw()
 		c.mainSummary(firewall(false).Status())
 		for i, item := range items {
 			switch i {
@@ -314,7 +390,9 @@ func runMenu(cmd *cobra.Command, _ []string) error {
 			return nil
 		}
 		if err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), err)
+			if err = c.result("TrafficGuard", func() error { return err }); err != nil {
+				return nil
+			}
 		}
 	}
 }

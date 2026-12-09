@@ -25,6 +25,8 @@ traffic-guard version
 
 Другие цели — `GOARCH=arm64`, `GOARCH=386` и `GOARCH=arm GOARM=6`. Для готовых артефактов сверяйте нужный бинарник с `dist/checksums.txt`. Установщик размещает бинарник в `/usr/local/bin/traffic-guard`. Повторный запуск заменяет бинарник отдельно от правил и сохранённого профиля.
 
+Установщик генерирует Bash completion из установленного бинарника в `/usr/share/bash-completion/completions/traffic-guard`. Если загрузчик bash-completion активен, подсказки доступны в новой Bash-сессии без изменений `.bashrc`. Генератор для ручной настройки других оболочек доступен через `traffic-guard completion --help`.
+
 Для установки из своего репозитория релизов используйте `sudo env TRAFFIC_GUARD_REPO=OWNER/traffic-guard-cli bash install.sh`. Установщик выбирает ассет по архитектуре и проверяет SHA-256. `--dev` включает предварительные релизы. Автоматическая релизная сборка берёт версию из тега. Нумерация форка начинается с `0.1.0`, upstream-версия указана отдельно.
 
 ## Быстрый старт
@@ -35,7 +37,7 @@ sudo traffic-guard start comprehensive --enable-logging
 sudo traffic-guard status --verbose
 ```
 
-Без аргументов в терминале открывается меню, при перенаправленном stdin выводится справка. Цвет зависит от терминала. `NO_COLOR=1` и `TERM=dumb` дают монохромный вывод. В подменю `0` возвращает назад, в главном меню завершает сеанс. Ctrl+C во время потока журнала возвращает в подменю логов.
+Без аргументов в терминале открывается меню, при перенаправленном stdin выводится справка. Цвет зависит от терминала. `NO_COLOR=1` и `TERM=dumb` дают монохромный вывод. В подменю `0` возвращает назад, в главном меню завершает сеанс. Ctrl+C во время потока журнала возвращает в подменю логов. Меню использует отдельный экран терминала. Подробные результаты показываются с доступом к прокрутке и остаются до Enter.
 
 `antiscanner` использует [список сканеров](https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list), `government` — [список government networks](https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list), `comprehensive` — оба. Для `custom` укажите собственные источники через повторяемый `-u`.
 
@@ -50,7 +52,7 @@ sudo traffic-guard full -u https://example.com/ipv4.list -u https://example.com/
 
 | Команда | Действие |
 |---|---|
-| `menu`, `help`, `version`, `presets` | Меню, справка, версия и доступные профили |
+| `help`, `version`, `presets` | Меню, справка, версия и доступные профили |
 | `start [PROFILE]` | Применить встроенный или ранее сохранённый профиль. Новые пресеты по умолчанию включают логирование |
 | `full -u URL` | Совместимая команда. Обязателен хотя бы один `-u`, логирование по умолчанию выключено |
 | `restart`, `update` | Заново загрузить сохранённые источники и применить профиль |

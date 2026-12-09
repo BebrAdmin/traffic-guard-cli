@@ -17,7 +17,7 @@ var (
 	confirmYes    bool
 	removeLogs    bool
 	logLevel      string
-	version       = "0.1.0" // Версия будет устанавливаться при сборке через -ldflags
+	version       = "0.1.1" // Версия будет устанавливаться при сборке через -ldflags
 )
 
 func main() {
@@ -72,6 +72,7 @@ func main() {
 	uninstallCmd.Flags().BoolVar(&removeLogs, "remove-logs", false, "Удалить логи traffic-guard из /var/log")
 
 	uninstallCmd.Flags().BoolVar(&removeBinary, "remove-binary", false, "Remove the running binary from /usr/local/bin")
+	rootCmd.CompletionOptions.HiddenDefaultCmd = true
 	registerCommands(rootCmd, fullCmd, uninstallCmd)
 	rootCmd.AddCommand(fullCmd)
 	rootCmd.AddCommand(uninstallCmd)

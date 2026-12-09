@@ -259,7 +259,21 @@ func cleanup(logs, binary bool) error {
 			}
 		}
 		if binary {
-			return os.Remove(installed)
+			if err := os.Remove(installed); err != nil {
+				return err
+			}
+			const completion = "/usr/share/bash-completion/completions/traffic-guard"
+			data, err := os.ReadFile(completion)
+			if os.IsNotExist(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(string(data), "# Installed by TrafficGuard CLI\n") {
+				return deleteIfPresent(completion)
+			}
+			return nil
 		}
 		return nil
 	})
