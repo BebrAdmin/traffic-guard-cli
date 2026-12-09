@@ -202,8 +202,11 @@ func (s *IptablesService) Persistence(enabled bool) error {
 			if !enabled || useUFW || useLocal {
 				return clean, nil
 			}
-			if old == "" {
-				clean = "*filter\nCOMMIT\n"
+			if !strings.Contains("\n"+clean, "\n*filter\n") {
+				if clean != "" && !strings.HasSuffix(clean, "\n") {
+					clean += "\n"
+				}
+				clean += "*filter\nCOMMIT\n"
 			}
 			return insertFilter(clean, ":"+chainName+" - [0:0]\n", "-A INPUT -j "+chainName+"\n"+chainRules)
 		})

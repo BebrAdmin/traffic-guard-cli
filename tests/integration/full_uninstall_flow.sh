@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN_PATH="${TRAFFIC_GUARD_BIN:-${ROOT_DIR}/bin/traffic-guard}"
-ANTISCANNER_URL="https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list"
-GOV_NETWORKS_URL="https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list"
+ANTISCANNER_URL="${ANTISCANNER_URL:-https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list}"
+GOV_NETWORKS_URL="${GOV_NETWORKS_URL:-https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list}"
 MANAGED_MARKER="# SCANNERS-BLOCK chain - managed by antiscan"
 
 log() {
@@ -205,7 +205,9 @@ run_full_install() {
     log "Skipping strict logging artifact presence checks: /etc/rsyslog.d is absent"
   fi
 
-  "$BIN_PATH" status --verbose | grep -q "Autostart: Enabled"
+  local status
+  status=$("$BIN_PATH" status --verbose)
+  [[ $status == *"Autostart: Enabled"* ]] || fail "expected boot restoration after full"
 }
 
 run_uninstall_without_log_removal() {
@@ -259,8 +261,8 @@ run_remove_logs_subscenario() {
   assert_ipset_not_exists SCANNERS-BLOCK-V6
 }
 
-run_qol_lifecycle() {
-  log "Running QoL lifecycle with documentation addresses"
+run_cli_lifecycle() {
+  log "Running CLI lifecycle with documentation addresses"
   local tmp
   tmp=$(mktemp -d)
   printf '192.0.2.2\n2001:db8:40::2\n' >"$tmp/feed"
@@ -301,7 +303,7 @@ main() {
   run_full_install
   run_uninstall_without_log_removal
   run_remove_logs_subscenario
-  run_qol_lifecycle
+  run_cli_lifecycle
 
   log "PASS: full -> uninstall integration flow succeeded"
 }

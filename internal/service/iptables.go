@@ -130,16 +130,28 @@ func (s *IptablesService) isUFWActive() bool {
 	if !s.cmdSvc.CommandExists("ufw") {
 		return false
 	}
-	output, err := s.cmdSvc.RunOutput("env", "LC_ALL=C", "ufw", "status")
+	output, err := s.cmdSvc.RunOutputQuiet("env", "LC_ALL=C", "ufw", "status")
 	return err == nil && strings.HasPrefix(output, "Status: active")
 }
 
 // CheckRuntime verifies that both filter tables can be inspected before updating either set.
 func (s *IptablesService) CheckRuntime() error {
+	if ipv6Disabled() {
+		return fmt.Errorf("IPv6 is disabled by the kernel; enable IPv6 before applying the dual-stack profile")
+	}
+	if err := s.CheckLiveRules(); err != nil {
+		return err
+	}
 	for _, family := range families {
-		if _, err := s.cmdSvc.RunOutput(family.tool, "-w", "5", "-S"); err != nil {
-			return fmt.Errorf("%s is unavailable: %w", family.tool, err)
+		if !s.cmdSvc.CommandExists(family.tool + "-restore") {
+			return fmt.Errorf("%s-restore is required to update filter rules; install the iptables package", family.tool)
 		}
+	}
+	if !s.cmdSvc.CommandExists("ipset") {
+		return fmt.Errorf("ipset is required; install the ipset package")
+	}
+	if _, err := s.cmdSvc.RunOutputQuiet("ipset", "list", "-name"); err != nil {
+		return fmt.Errorf("ipset is unavailable; check kernel support and CAP_NET_ADMIN")
 	}
 	return nil
 }

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 
 	"github.com/dotX12/traffic-guard/internal/service"
 	"github.com/spf13/cobra"
@@ -45,6 +48,9 @@ func showLogs(cmd *cobra.Command, kind string, count int, follow bool) error {
 	executable := "tail"
 	args := []string{"-n", strconv.Itoa(count)}
 	if kind == "service" {
+		if firewall(false).Unit("antiscan-aggregate.service")["LoadState"] != "loaded" {
+			return errors.New("aggregator is unavailable")
+		}
 		executable = "journalctl"
 		args = append(args, "--no-pager", "-u", "antiscan-aggregate.service")
 		if follow {
@@ -56,10 +62,33 @@ func showLogs(cmd *cobra.Command, kind string, count int, follow bool) error {
 		if !ok {
 			return fmt.Errorf("unknown log stream %q", kind)
 		}
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return fmt.Errorf("%s is unavailable; enable packet logging and wait for the first records", path)
-		} else if err != nil {
-			return err
+		file, err := os.Open(path)
+		switch {
+		case errors.Is(err, os.ErrPermission):
+			return errors.New("permission denied; use sudo or an account with log access")
+		case errors.Is(err, os.ErrNotExist):
+			snapshot := firewall(false).Status()
+			if snapshot.Logging == "Disabled" {
+				return errors.New("logging is disabled")
+			}
+			if kind == "aggregate" && service.AggregatorState(snapshot.Timer, snapshot.Aggregator) == "Unavailable" {
+				return errors.New("aggregator is unavailable")
+			}
+			return errors.New("log file has not been created yet")
+		case err != nil:
+			return fmt.Errorf("open log: %w", err)
+		}
+		scanner := bufio.NewScanner(file)
+		present := scanner.Scan()
+		if present && kind == "aggregate" && strings.HasPrefix(scanner.Text(), "IP_TYPE|") {
+			present = scanner.Scan()
+		}
+		file.Close()
+		if !present && scanner.Err() == nil {
+			fmt.Fprintln(cmd.OutOrStdout(), "No logged events.")
+			if !follow {
+				return nil
+			}
 		}
 		if follow {
 			args = append(args, "-F")

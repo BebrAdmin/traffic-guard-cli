@@ -39,6 +39,12 @@ func (s *UninstallerService) Uninstall(removeLogs bool) error {
 	s.logger.Info().Msg("TrafficGuard does not modify Linux routing tables (ip rule/ip route), skipping routing rollback")
 
 	firewall := NewIptablesService(s.logger, s.cmdSvc, false)
+	if err := firewall.CheckLiveRules(); err != nil {
+		return err
+	}
+	if !s.cmdSvc.CommandExists("ipset") {
+		return errors.New("ipset is required to remove managed sets")
+	}
 	if err := firewall.Persistence(false); err != nil {
 		return err
 	}
@@ -136,7 +142,7 @@ func (s *UninstallerService) removeArtifacts(removeLogs bool) error {
 }
 
 func (s *UninstallerService) reloadSystemdDaemon() error {
-	if !s.cmdSvc.CommandExists("systemctl") {
+	if NewIptablesService(s.logger, s.cmdSvc, false).SystemdState() != "Available" {
 		return nil
 	}
 

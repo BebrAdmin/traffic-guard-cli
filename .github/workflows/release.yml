@@ -24,7 +24,8 @@ jobs:
       - name: Build binaries
         run: |
           mkdir -p dist
-          VERSION=${GITHUB_REF#refs/tags/}
+          VERSION=${GITHUB_REF_NAME#v}
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$ ]]
           LDFLAGS="-X main.version=${VERSION}"
 
           # Linux AMD64

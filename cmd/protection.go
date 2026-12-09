@@ -22,9 +22,10 @@ const antiscanner = feedBase + "antiscanner.list"
 const government = feedBase + "government_networks.list"
 
 type profile struct {
-	Preset  string   `json:"preset"`
-	URLs    []string `json:"urls"`
-	Logging bool     `json:"logging"`
+	Preset      string   `json:"preset"`
+	URLs        []string `json:"urls"`
+	Logging     bool     `json:"logging"`
+	RuntimeOnly bool     `json:"runtime_only,omitempty"`
 }
 
 func identify(urls []string) string {
@@ -73,7 +74,7 @@ func selectProfile(name string, sources []string, logging bool) (profile, error)
 	default:
 		return profile{}, fmt.Errorf("unknown preset %q; run traffic-guard presets", name)
 	}
-	return profile{name, sources, logging}, nil
+	return profile{Preset: name, URLs: sources, Logging: logging}, nil
 }
 
 func firewall(logging bool) *service.IptablesService {
@@ -81,7 +82,7 @@ func firewall(logging bool) *service.IptablesService {
 	return service.NewIptablesService(log, service.NewCommandService(log), logging)
 }
 
-func apply(p profile, original bool) error {
+func apply(p profile) error {
 	return withMutation(func() error {
 		log := logger.Global().Logger
 		cmd := service.NewCommandService(log)
@@ -105,51 +106,57 @@ func apply(p profile, original bool) error {
 				}
 			}
 		}
-		if err = installer.EnsureDependencies(); err != nil {
-			return err
-		}
-		persist := true
+		persist := !p.RuntimeOnly
 		if _, err = os.Stat(autostartPath); err == nil {
 			persist = false
 		} else if !os.IsNotExist(err) {
+			return err
+		}
+		filters := firewall(p.Logging)
+		if (persist || p.Logging) && filters.SystemdState() != "Available" {
+			return errors.New("systemd is unavailable; automatic restoration and scheduled log aggregation are unavailable. Use --runtime-only --enable-logging=false for live protection")
+		}
+		if p.Logging {
+			if err = service.NewLoggingService(log).Check(); err != nil {
+				return err
+			}
+		}
+		if !p.RuntimeOnly {
+			if err = installer.EnsureDependencies(); err != nil {
+				return err
+			}
+		}
+		if err = filters.CheckRuntime(); err != nil {
 			return err
 		}
 		if persist {
 			if err = installer.EnsureNetfilterPersistent(); err != nil {
 				return err
 			}
+			if err = filters.CheckPersistence(); err != nil {
+				return err
+			}
 		}
-		filters := firewall(p.Logging)
-		if err := filters.CheckRuntime(); err != nil {
-			return err
+		if p.Logging {
+			if err = service.NewLoggingService(log).Setup(); err != nil {
+				return err
+			}
 		}
-		loggingReady := true
 		if err = service.NewIpsetService(log, cmd).Replace(networks); err != nil {
 			return err
 		}
 		if err = filters.SetupChain(); err != nil {
 			return err
 		}
-		if p.Logging {
-			err = service.NewLoggingService(log).Setup()
-			if err != nil {
-				if !original {
-					return err
-				}
-				// full historically accepts filter-only installations where logging tools are absent.
-				log.Warn().Err(err).Msg("logging setup incomplete")
-				loggingReady = false
+		if !p.Logging {
+			if err = service.NewUninstallerService(log, cmd).StopAggregation(); err != nil {
+				return err
 			}
-		} else if err = service.NewUninstallerService(log, cmd).StopAggregation(); err != nil {
-			return err
 		}
 		if persist {
 			if err = filters.Save(); err != nil {
 				return err
 			}
-		}
-		if !loggingReady {
-			return nil
 		}
 		data, err := json.MarshalIndent(p, "", "  ")
 		if err != nil {
@@ -160,21 +167,42 @@ func apply(p profile, original bool) error {
 }
 
 func setBoot(enabled bool) error {
-	return withMutation(func() error {
-		f := firewall(false)
-		if enabled {
-			log := logger.Global().Logger
-			if err := service.NewInstallerService(log).EnsureNetfilterPersistent(); err != nil {
-				return err
-			}
-		}
-		if err := f.Persistence(enabled); err != nil {
+	return withMutation(func() error { return changeBoot(enabled) })
+}
+func changeBoot(enabled bool) error {
+	f := firewall(false)
+	if f.SystemdState() != "Available" {
+		return errors.New("systemd is unavailable; boot restoration cannot be managed")
+	}
+	if enabled {
+		if err := f.CheckRuntime(); err != nil {
 			return err
 		}
-		if enabled {
-			return deleteIfPresent(autostartPath)
+		if err := service.NewInstallerService(logger.Global().Logger).EnsureNetfilterPersistent(); err != nil {
+			return err
 		}
-		return service.WriteConfig(autostartPath, "disabled\n", 0600)
+		if err := f.CheckPersistence(); err != nil {
+			return err
+		}
+	}
+	if err := f.Persistence(enabled); err != nil {
+		return err
+	}
+	if enabled {
+		return deleteIfPresent(autostartPath)
+	}
+	return service.WriteConfig(autostartPath, "disabled\n", 0600)
+}
+func stopPersistently() error {
+	return withMutation(func() error {
+		f := firewall(false)
+		if err := f.CheckLiveRules(); err != nil {
+			return err
+		}
+		if err := changeBoot(false); err != nil {
+			return err
+		}
+		return f.Stop()
 	})
 }
 func deleteIfPresent(path string) error {

@@ -11,6 +11,9 @@ func withMutation(action func() error) error {
 	if err := service.NewInstallerService(logger.Global().Logger).CheckRootPrivileges(); err != nil {
 		return err
 	}
+	if err := os.MkdirAll("/run/lock", 0755); err != nil {
+		return err
+	}
 	fd, err := unix.Open("/run/lock/traffic-guard.lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err

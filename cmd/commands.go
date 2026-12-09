@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func registerQoL(root, full, uninstall *cobra.Command) {
+func registerCommands(root, full, uninstall *cobra.Command) {
 	const original = "original"
 	const protection = "protection"
 	const presetGroup = "presets"
@@ -45,7 +45,7 @@ func registerQoL(root, full, uninstall *cobra.Command) {
 		return nil
 	})
 	var sources []string
-	var logging bool
+	var logging, runtimeOnly bool
 	start := &cobra.Command{Use: "start [antiscanner|government|comprehensive|custom]", Short: "Apply a preset or the saved configuration", GroupID: protection, Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
@@ -59,16 +59,21 @@ func registerQoL(root, full, uninstall *cobra.Command) {
 				if cmd.Flags().Changed("enable-logging") {
 					p.Logging = logging
 				}
-				return apply(p, false)
+				if cmd.Flags().Changed("runtime-only") {
+					p.RuntimeOnly = runtimeOnly
+				}
+				return apply(p)
 			}
 			p, err := selectProfile(args[0], sources, logging)
 			if err != nil {
 				return err
 			}
-			return apply(p, false)
+			p.RuntimeOnly = runtimeOnly
+			return apply(p)
 		}}
 	start.Flags().StringSliceVarP(&sources, "urls", "u", nil, "Custom sources (repeatable)")
 	start.Flags().BoolVarP(&logging, "enable-logging", "l", true, "Enable packet logging (use =false to disable)")
+	start.Flags().BoolVar(&runtimeOnly, "runtime-only", false, "Apply live rules only; scheduled logging requires systemd")
 	root.AddCommand(start)
 	simple("stop", "Detach live protection while retaining the profile and boot settings", protection, func(*cobra.Command) error { return stop() })
 	for _, action := range []string{"restart", "update"} {
@@ -103,24 +108,26 @@ func reapply() error {
 	if err != nil {
 		return err
 	}
-	return apply(p, false)
+	return apply(p)
 }
 func savedPreset() string {
 	p, err := loadProfile()
 	if err != nil {
 		return "Unavailable"
 	}
-	return p.Preset
+	return profileName(p.Preset)
 }
 func printStatus(out io.Writer, detailed bool) {
 	snapshot := firewall(false).Status()
 	fmt.Fprintf(out, "TrafficGuard %s\nProtection: %s\nIPv4: %s (%s entries)\nIPv6: %s (%s entries)\nAutostart: %s\nPacket logging rules: %s\nSaved preset: %s\n",
 		version, snapshot.Protection, snapshot.IPv4.State, snapshot.IPv4.Entries, snapshot.IPv6.State, snapshot.IPv6.Entries, snapshot.Autostart, snapshot.Logging, savedPreset())
-	service.PrintAggregator(out, snapshot.Timer, snapshot.Aggregator)
+	fmt.Fprintf(out, "Log delivery: %s\n", snapshot.Delivery)
 	if detailed {
+		firewall(false).PrintAggregator(out, snapshot.Timer, snapshot.Aggregator)
+		snapshot.Move = firewall(false).Unit("antiscan-move-rules.service")
 		for i, state := range []service.FamilyStatus{snapshot.IPv4, snapshot.IPv6} {
 			family := []int{4, 6}[i]
-			if state.State == "Unknown" {
+			if state.State == "Unknown" || state.State == "Unavailable" {
 				fmt.Fprintf(out, "IPv%d components: Unavailable\n", family)
 				continue
 			}
@@ -130,8 +137,10 @@ func printStatus(out io.Writer, detailed bool) {
 			service.Value(snapshot.Restore["UnitFileState"]), service.Value(snapshot.Restore["Result"]),
 			service.Value(snapshot.Move["UnitFileState"]), service.Value(snapshot.Move["Result"]))
 		if saved, err := loadProfile(); err == nil {
-			fmt.Fprintf(out, "Saved source count: %d; logging requested: %t\n", len(saved.URLs), saved.Logging)
+			fmt.Fprintf(out, "Saved sources: %d\nSaved logging: %s\nRuntime-only profile: %t\n", len(saved.URLs), enabledWord(saved.Logging), saved.RuntimeOnly)
 		}
+	} else {
+		fmt.Fprintf(out, "Aggregator: %s\n", service.AggregatorState(snapshot.Timer, snapshot.Aggregator))
 	}
 	for _, warning := range snapshot.Warnings {
 		fmt.Fprintln(out, "Warning:", warning)
@@ -157,7 +166,7 @@ func diagnose(out io.Writer, network bool) error {
 }
 func aggregatorStatus(out io.Writer) {
 	f := firewall(false)
-	service.PrintAggregator(out, f.Unit("antiscan-aggregate.timer"), f.Unit("antiscan-aggregate.service"))
+	f.PrintAggregator(out, f.Unit("antiscan-aggregate.timer"), f.Unit("antiscan-aggregate.service"))
 }
 
 func terminal(cmd *cobra.Command) bool {
@@ -170,128 +179,4 @@ func readLine(reader *bufio.Reader, out io.Writer, prompt string) (string, error
 	fmt.Fprint(out, prompt)
 	line, err := reader.ReadString('\n')
 	return strings.TrimSpace(line), err
-}
-func menuConfirm(reader *bufio.Reader, out io.Writer, prompt string) bool {
-	line, err := readLine(reader, out, prompt+" [y/N] ")
-	return err == nil && (strings.EqualFold(line, "y") || strings.EqualFold(line, "yes"))
-}
-
-func choosePreset(reader *bufio.Reader, out io.Writer) error {
-	fmt.Fprintln(out, "1 Antiscanner\n2 Government networks\n3 Comprehensive\n4 Custom sources\n0 Back")
-	value, err := readLine(reader, out, "Preset: ")
-	if err != nil || value == "0" {
-		return err
-	}
-	names := map[string]string{"1": "antiscanner", "2": "government", "3": "comprehensive", "4": "custom"}
-	name, ok := names[value]
-	if !ok {
-		return errors.New("unknown preset choice")
-	}
-	var sources []string
-	if name == "custom" {
-		input, err := readLine(reader, out, "Sources (space separated): ")
-		if err != nil {
-			return err
-		}
-		sources = strings.Fields(input)
-	}
-	answer, err := readLine(reader, out, "Enable logging? [Y/n] ")
-	if err != nil {
-		return err
-	}
-	var logging bool
-	switch strings.ToLower(answer) {
-	case "", "y", "yes":
-		logging = true
-	case "n", "no":
-		logging = false
-	default:
-		return errors.New("enter y or n")
-	}
-	p, err := selectProfile(name, sources, logging)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Preset: %s | Logging: %t\n", p.Preset, p.Logging)
-	for _, src := range p.URLs {
-		fmt.Fprintf(out, "  %q\n", src)
-	}
-	if menuConfirm(reader, out, "Apply this configuration?") {
-		return apply(p, false)
-	}
-	return nil
-}
-
-func runMenu(cmd *cobra.Command, _ []string) error {
-	if !terminal(cmd) {
-		return cmd.Root().Help()
-	}
-	reader := bufio.NewReader(cmd.InOrStdin())
-	out := cmd.OutOrStdout()
-	for {
-		title := "TrafficGuard"
-		if _, plain := os.LookupEnv("NO_COLOR"); !plain && os.Getenv("TERM") != "" && os.Getenv("TERM") != "dumb" {
-			title = "\x1b[1;36m" + title + "\x1b[0m"
-		}
-		fmt.Fprintln(out, "\n"+title)
-		printStatus(out, false)
-		fmt.Fprintln(out, "\nProtection\n 1 Apply preset   2 Stop   5 Update\n 3 Enable boot    4 Disable boot\nMonitoring\n 6 Status   7 CSV live   8 IPv4 live   9 IPv6 live\n 10 Aggregator\nMaintenance\n 11 Doctor   12 Reset   13 Uninstall   0 Exit")
-		value, err := readLine(reader, out, "Select: ")
-		if errors.Is(err, io.EOF) || value == "0" {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		switch value {
-		case "1":
-			err = choosePreset(reader, out)
-		case "2":
-			if menuConfirm(reader, out, "Detach the live protection rules?") {
-				err = stop()
-			}
-		case "3":
-			err = setBoot(true)
-		case "4":
-			if menuConfirm(reader, out, "Disable boot restoration?") {
-				err = setBoot(false)
-			}
-		case "5":
-			err = reapply()
-		case "6":
-			printStatus(out, true)
-		case "7":
-			err = showLogs(cmd, "aggregate", 50, true)
-		case "8":
-			err = showLogs(cmd, "ipv4", 50, true)
-		case "9":
-			err = showLogs(cmd, "ipv6", 50, true)
-		case "10":
-			aggregatorStatus(out)
-			err = showLogs(cmd, "service", 20, false)
-		case "11":
-			err = diagnose(out, false)
-		case "12":
-			if menuConfirm(reader, out, "Remove managed protection configuration?") {
-				err = cleanup(false, false)
-			}
-		case "13":
-			if menuConfirm(reader, out, "Remove managed system components?") {
-				binary := menuConfirm(reader, out, "Also remove the installed executable?")
-				logs := menuConfirm(reader, out, "Also remove TrafficGuard logs?")
-				err = cleanup(logs, binary)
-				if err == nil && binary {
-					return nil
-				}
-			}
-		default:
-			fmt.Fprintln(out, "Unknown option")
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), err)
-		}
-	}
 }

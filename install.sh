@@ -144,7 +144,7 @@ install_binary() {
 verify_installation() {
     if command -v ${BINARY_NAME} &> /dev/null; then
         local version=$(${BINARY_NAME} --version 2>&1 | head -n1)
-        log_info "✓ ${BINARY_NAME} успешно установлен"
+        log_info "${BINARY_NAME} успешно установлен"
         log_info "Версия: ${version}"
         log_info "Путь: $(which ${BINARY_NAME})"
         return 0
@@ -157,7 +157,7 @@ verify_installation() {
 # Вывод информации об использовании
 show_usage() {
     log_info ""
-    log_info "⚠️  ВАЖНО: Откройте меню командой traffic-guard или выберите пресет через traffic-guard start"
+    log_info "ВАЖНО: Откройте меню командой traffic-guard или выберите пресет через traffic-guard start"
     echo "" >&2
     log_info "Публичные списки доступны здесь:"
     echo "  https://github.com/shadow-netlab/traffic-guard-lists/tree/main" >&2
@@ -226,7 +226,7 @@ main() {
         install_binary "$LOCAL_BINARY"
     else
         [[ "$REPO" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ && "$REPO" != dotX12/traffic-guard ]] ||
-            { log_error "Укажите TRAFFIC_GUARD_REPO с репозиторием QoL-релизов или используйте --binary PATH"; exit 1; }
+            { log_error "Укажите TRAFFIC_GUARD_REPO с репозиторием релизов TrafficGuard CLI или используйте --binary PATH"; exit 1; }
         STAGE=$(mktemp -d)
         trap 'rm -rf -- "$STAGE"' EXIT
         local downloaded
