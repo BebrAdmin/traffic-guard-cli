@@ -5,6 +5,7 @@ const (
 	// IpsetRestoreServiceTemplate is the systemd service for restoring ipset on boot
 	IpsetRestoreServiceTemplate = `[Unit]
 Description=Restore TrafficGuard ipset configuration
+After=local-fs.target
 Before=ufw.service
 Before=netfilter-persistent.service
 DefaultDependencies=no
@@ -13,8 +14,6 @@ DefaultDependencies=no
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/ipset restore -exist -f /etc/ipset.conf
-ExecStart=-/usr/sbin/iptables -N SCANNERS-BLOCK
-ExecStart=-/usr/sbin/ip6tables -N SCANNERS-BLOCK
 
 [Install]
 WantedBy=multi-user.target
@@ -47,6 +46,9 @@ After=rsyslog.service
 
 [Service]
 Type=oneshot
+RuntimeDirectory=traffic-guard-aggregate
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/local/bin/antiscan-aggregate-logs.sh
 StandardOutput=journal
 StandardError=journal
@@ -85,9 +87,11 @@ set -uo pipefail
 IPV4_LOG="/var/log/iptables-scanners-ipv4.log"
 IPV6_LOG="/var/log/iptables-scanners-ipv6.log"
 OUTPUT_CSV="/var/log/iptables-scanners-aggregate.csv"
-WHOIS_CACHE="/tmp/antiscan-whois-cache.txt"
-TEMP_IPV4="/tmp/antiscan-ipv4-$$.tmp"
-TEMP_IPV6="/tmp/antiscan-ipv6-$$.tmp"
+RUNTIME="${RUNTIME_DIRECTORY:-/run/traffic-guard-aggregate}"
+install -d -m 0700 -- "$RUNTIME" || exit 1
+WHOIS_CACHE="$RUNTIME/whois-cache.txt"
+TEMP_IPV4="$RUNTIME/antiscan-ipv4-$$.tmp"
+TEMP_IPV6="$RUNTIME/antiscan-ipv6-$$.tmp"
 
 # Create whois cache if doesn't exist, clean if older than 1 day
 if [ -f "$WHOIS_CACHE" ]; then
@@ -166,7 +170,7 @@ if [ ! -f "$OUTPUT_CSV" ]; then
 fi
 
 # Process grabbed logs
-TEMP_NEW="/tmp/antiscan-new-$$.tmp"
+TEMP_NEW="$RUNTIME/antiscan-new-$$.tmp"
 > "$TEMP_NEW"
 
 if [ -f "$TEMP_IPV4" ] && [ -s "$TEMP_IPV4" ]; then
@@ -225,13 +229,14 @@ exit 0
 
 	// LogrotateConfigTemplate is the logrotate configuration
 	LogrotateConfigTemplate = `/var/log/iptables-scanners-*.log {
+    su root adm
     daily
     rotate 7
     compress
     delaycompress
     missingok
     notifempty
-    create 0640 root adm
+    create 0640
     sharedscripts
     postrotate
         /usr/lib/rsyslog/rsyslog-rotate
@@ -239,6 +244,7 @@ exit 0
 }
 
 /var/log/iptables-scanners-aggregate.csv {
+    su root adm
     weekly
     rotate 4
     compress

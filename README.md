@@ -10,6 +10,7 @@
   - [Правовой статус и легальность](#правовой-статус-и-легальность)
 - [Быстрый старт](#быстрый-старт)
 - [Установка](#установка)
+  - [Управление защитой](#управление-защитой)
   - [Автоматическая установка](#автоматическая-установка)
   - [Ручная установка](#ручная-установка)
 - [Возможности](#возможности)
@@ -186,58 +187,63 @@ sudo traffic-guard full -u file:///tmp/my-blocklist.txt
 
 ## Быстрый старт
 
-Установка и запуск за 30 секунд:
+Эта ветка QoL основана на коммите `0594f8241a37d20876ebafada6e80ca2fa597900`. Фильтрация выполняется в ядре через те же цепочки и наборы, что в upstream. Единый Go CLI получил меню, пресеты и команды эксплуатации.
 
 ```bash
-# 1. Установка
-curl -fsSL https://raw.githubusercontent.com/dotX12/traffic-guard/master/install.sh | sudo bash
-
-# 2. Запуск с базовой защитой
-sudo traffic-guard full \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list
-
-# 3. (Опционально) Проверка статистики блокировок через 10 минут
-tail -f /var/log/iptables-scanners-aggregate.csv
+sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64
+sudo traffic-guard start comprehensive --enable-logging
+sudo traffic-guard status --verbose
+sudo traffic-guard
 ```
+
+Команда доступна из любого каталога через `/usr/local/bin/traffic-guard`. Без аргументов в терминале открывается меню, при перенаправленном stdin выводится справка. `NO_COLOR=1` отключает цвет меню. Ctrl+C завершает просмотр потока и возвращает в меню.
 
 ## Установка
 
 ### Автоматическая установка
 
-Скачайте и запустите установочный скрипт:
+Для своего репозитория релизов задайте `TRAFFIC_GUARD_REPO=OWNER/REPO`. Установщик сверит SHA-256 из `checksums.txt`. Параметр `--dev` включает предварительные релизы. Пока нет репозитория QoL-релизов, используйте локальный бинарник.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dotX12/traffic-guard/master/install.sh | sudo bash
+sudo env TRAFFIC_GUARD_REPO=OWNER/REPO bash install.sh
 ```
-
-или
-
-```bash
-wget -qO- https://raw.githubusercontent.com/dotX12/traffic-guard/master/install.sh | sudo bash
-```
-
-Скрипт автоматически:
-
-- Определит архитектуру системы (amd64, 386, arm, arm64)
-- Скачает последний релиз для вашей системы
-- Установит бинарник в `/usr/local/bin`
-- Выдаст права на выполнение
 
 ### Ручная установка
 
-1. Скачайте нужный бинарник из [последнего релиза](https://github.com/dotX12/traffic-guard/releases/latest):
-
-   - `traffic-guard-linux-amd64` - для 64-битных систем
-   - `traffic-guard-linux-386` - для 32-битных систем
-   - `traffic-guard-linux-arm` - для ARM
-   - `traffic-guard-linux-arm64` - для ARM64
-
-2. Установите:
+Linux и Go версии из go.mod. Например, для x86-64:
 
 ```bash
-sudo mv traffic-guard-linux-* /usr/local/bin/traffic-guard
-sudo chmod +x /usr/local/bin/traffic-guard
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-X main.version=0.0.5+qol.1' -o dist/traffic-guard-linux-amd64 ./cmd
+sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64
 ```
+
+Для других платформ используйте `GOARCH=arm64`, `GOARCH=386` или `GOARCH=arm GOARM=6`. На Windows задайте значения через PowerShell `$env:GOOS`, `$env:GOARCH` и `$env:CGO_ENABLED`, затем выполните тот же `go build`. Для установки перенесите установщик и бинарник на Linux. Повторный запуск установщика заменяет бинарник. Списки обновляются отдельно командой `update`.
+
+## Управление защитой
+
+| Команда | Действие |
+|---|---|
+| `menu`, `help`, `version` | Меню, справка, версия |
+| `presets` | Список пресетов |
+| `start antiscanner`, `start government`, `start comprehensive` | Antiscanner, Government networks или оба списка, с логированием по умолчанию |
+| `start custom -u URL` | Свои источники, параметр можно повторять |
+| `start`, `restart`, `update` | Повторно загрузить сохранённые источники и применить профиль |
+| `stop` | Убрать текущие переходы в цепочку фильтра, сохранив наборы, профиль и автозагрузку |
+| `enable`, `disable` | Включить или отключить восстановление фильтра при загрузке, сохранив текущие переходы |
+| `status --verbose` | Проверить живые наборы, переходы, правила и службы |
+| `logs [aggregate / ipv4 / ipv6 / service]` | Читать CSV, сырые журналы или systemd journal |
+| `aggregator status`, `aggregator logs` | Посмотреть таймер, последний результат, время следующего запуска и сообщения |
+| `doctor [--network]` | Диагностика, с явной загрузкой фидов только при `--network` |
+| `reset --yes` | Сбросить управляемую конфигурацию, сохранив программу и логи |
+| `uninstall --yes [--remove-binary] [--remove-logs]` | Удалить управляемые компоненты, по флагам удалить бинарник или логи |
+
+К любому пресету можно передать `--enable-logging=false`. У `full -u URL` сохраняется исходное значение по умолчанию: логирование выключено до передачи `--enable-logging`. Успешный `full` также сохраняет профиль. Поддерживаются HTTP(S) и абсолютные URL `file:///etc/traffic-guard/networks.list`. Все источники проверяются до применения. Записи IP/CIDR приводятся к сетевому префиксу, дубликаты объединяются. Недоступный, пустой, некорректный источник или совпадение с адресом SSH-клиента из `SSH_CONNECTION` останавливает операцию. Для запуска через sudo сохраняйте эту переменную при необходимости.
+
+`stop` действует до повторного применения, перезагрузки с включённым восстановлением или пересборки правил UFW из сохранённого блока. Для остановки и после перезагрузки выполните `disable`, затем `stop`. Флаг отключённой автозагрузки сохраняется после повторного применения. `enable` использует имеющиеся цепочки и наборы. На чистой системе сначала нужен `start` или `full`.
+
+Для активного UFW сохраняются помеченные блоки IPv4/IPv6 в before.rules. Без UFW используются файлы netfilter-persistent. Если UFW установлен, но выключен, либо IPv6 отключён в UFW, соответствующие правила восстанавливаются существующим oneshot unit из выделенного файла. Профиль хранится в `/etc/traffic-guard/profile.json` с правами root. Сохранённый пресет и состояние живого фильтра показаны отдельно. Общие файлы могут сохраняться после удаления, если содержат чужую конфигурацию.
+
+Вызов `traffic-guard logs` открывает поток CSV. Для снимка используйте `logs --lines 50` или `logs ipv4 -n 50`. У явно указанного журнала режим потока включается флагом `--follow`. События ограничены исходными правилами LOG. `inactive` у oneshot агрегатора между запусками — штатное состояние.
 
 ## Возможности
 
@@ -336,8 +342,19 @@ sudo traffic-guard uninstall --yes --remove-logs
 Для проверки сценария на чистой Linux VM есть отдельный интеграционный скрипт:
 
 ```bash
-sudo ./tests/integration/full_uninstall_flow.sh
+go test ./...
+go vet ./...
+# Только на выделенной Linux VM
+sudo bash tests/integration/full_uninstall_flow.sh
+# С заранее собранным бинарником
+sudo env TRAFFIC_GUARD_BIN=/usr/local/bin/traffic-guard bash tests/integration/full_uninstall_flow.sh
 ```
+
+QoL-сценарий дополнительно проверяет, что `stop` сохраняет автозагрузку, `disable` сохраняет живые правила, неисправный фид оставляет оба набора, а `reset` удаляет профиль. Тест использует netfilter хоста и удаляет управляемые файлы, включая тестовые логи.
+
+Сборка проверена на Ubuntu 24.04.5 amd64 с `iptables-nft` и активным UFW. Проверены пресеты, меню через SSH, возврат из просмотра CSV по Ctrl+C, IPv4/IPv6 DROP и записи агрегатора, перезагрузка с восстановлением обоих семейств, управление автозагрузкой, ротация и оба режима полного удаления. Для IPv6, отключённого в UFW, проверен отдельный путь восстановления через oneshot. В тесте сохранности использовались чужие цепочки обоих семейств и отдельный набор в ядре и в `/etc/ipset.conf`.
+
+Конфигурации без UFW, без systemd и с недоступной таблицей IPv6 не прошли сквозную проверку на отдельной VM. При недоступной таблице IPv4 или IPv6 применение завершается ошибкой до замены наборов. Бинарники для arm64, ARMv6 и 386 проверены сборкой.
 
 Что делает сценарий:
 

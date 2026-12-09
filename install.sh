@@ -9,7 +9,9 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Константы
-REPO="dotX12/traffic-guard"
+REPO="${TRAFFIC_GUARD_REPO:-}"
+LOCAL_BINARY=""
+STAGE=""
 BINARY_NAME="traffic-guard"
 INSTALL_DIR="/usr/local/bin"
 LATEST_RELEASE_URL="https://github.com/${REPO}/releases/latest/download"
@@ -104,61 +106,38 @@ get_latest_release_tag() {
     echo "$tag"
 }
 
-# Скачивание бинарника
-download_binary() {
-    local platform=$1
-    local temp_file="/tmp/${BINARY_NAME}"
-    local download_url=""
-
-    if [ "$DEV_MODE" = true ]; then
-        local tag=$(get_latest_release_tag)
-        log_info "Найдена версия: ${tag}"
-        download_url="https://github.com/${REPO}/releases/download/${tag}/${BINARY_NAME}-${platform}"
+# Fetch the asset and its release checksum into a private directory.
+fetch() {
+    if command -v curl >/dev/null; then
+        curl -fsSL "$1" -o "$2"
     else
-        download_url="${LATEST_RELEASE_URL}/${BINARY_NAME}-${platform}"
+        wget -qO "$2" "$1"
     fi
-
-    log_info "Скачивание ${BINARY_NAME} для ${platform}..."
-    log_info "URL: ${download_url}"
-
-    if command -v curl &> /dev/null; then
-        if ! curl -fsSL "${download_url}" -o "${temp_file}"; then
-            log_error "Ошибка при скачивании бинарника"
-            exit 1
-        fi
-    elif command -v wget &> /dev/null; then
-        if ! wget -q "${download_url}" -O "${temp_file}"; then
-            log_error "Ошибка при скачивании бинарника"
-            exit 1
-        fi
-    else
-        log_error "Не найден curl или wget. Установите один из них"
-        exit 1
-    fi
-
-    echo "${temp_file}"
 }
 
-# Установка бинарника
+download_binary() {
+    local asset="${BINARY_NAME}-$1"
+    local base="$LATEST_RELEASE_URL"
+    if [ "$DEV_MODE" = true ]; then
+        local tag
+        tag=$(get_latest_release_tag)
+        base="https://github.com/${REPO}/releases/download/${tag}"
+    fi
+    fetch "$base/$asset" "$STAGE/$asset"
+    fetch "$base/checksums.txt" "$STAGE/checksums.txt"
+    (cd "$STAGE" && awk -v asset="$asset" '$2 == asset { print; found++ } END { if (found != 1) exit 1 }' checksums.txt > selected.sha256 && sha256sum --strict -c selected.sha256) >&2
+    printf '%s\n' "$STAGE/$asset"
+}
+
 install_binary() {
-    local temp_file=$1
-    local install_path="${INSTALL_DIR}/${BINARY_NAME}"
-
-    log_info "Установка в ${install_path}..."
-
-    # Создаём директорию если не существует
-    mkdir -p "${INSTALL_DIR}"
-
-    # Копируем файл
-    cp "${temp_file}" "${install_path}"
-
-    # Выдаём права на выполнение
-    chmod +x "${install_path}"
-
-    # Удаляем временный файл
-    rm -f "${temp_file}"
-
-    log_info "Установка завершена успешно!"
+    local source="$1"
+    mkdir -p "$INSTALL_DIR"
+    local target
+    target=$(mktemp "$INSTALL_DIR/.traffic-guard.XXXXXXXX")
+    if ! install -m 0755 -- "$source" "$target" || ! "$target" --version >&2 || ! mv -fT -- "$target" "$INSTALL_DIR/$BINARY_NAME"; then
+        rm -f -- "$target"
+        return 1
+    fi
 }
 
 # Проверка установки
@@ -178,7 +157,7 @@ verify_installation() {
 # Вывод информации об использовании
 show_usage() {
     log_info ""
-    log_info "⚠️  ВАЖНО: Обязательно укажите URL с списками подсетей через параметр -u"
+    log_info "⚠️  ВАЖНО: Откройте меню командой traffic-guard или выберите пресет через traffic-guard start"
     echo "" >&2
     log_info "Публичные списки доступны здесь:"
     echo "  https://github.com/shadow-netlab/traffic-guard-lists/tree/main" >&2
@@ -203,6 +182,11 @@ show_help() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
+            --binary)
+                [[ $# -ge 2 ]] || { log_error "Нужен путь после --binary"; exit 1; }
+                LOCAL_BINARY="$2"
+                shift 2
+                ;;
             --dev)
                 DEV_MODE=true
                 shift
@@ -237,11 +221,18 @@ main() {
     local platform=$(detect_system)
     log_info "Определена система: ${platform}"
 
-    # Скачивание
-    local temp_file=$(download_binary "${platform}")
-
-    # Установка
-    install_binary "${temp_file}"
+    if [[ -n "$LOCAL_BINARY" ]]; then
+        [[ -f "$LOCAL_BINARY" && "$DEV_MODE" == false ]] || { log_error "Нужен обычный файл и режим без --dev"; exit 1; }
+        install_binary "$LOCAL_BINARY"
+    else
+        [[ "$REPO" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ && "$REPO" != dotX12/traffic-guard ]] ||
+            { log_error "Укажите TRAFFIC_GUARD_REPO с репозиторием QoL-релизов или используйте --binary PATH"; exit 1; }
+        STAGE=$(mktemp -d)
+        trap 'rm -rf -- "$STAGE"' EXIT
+        local downloaded
+        downloaded=$(download_binary "$platform") || exit 1
+        install_binary "$downloaded"
+    fi
 
     # Проверка
     if verify_installation; then

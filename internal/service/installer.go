@@ -44,7 +44,7 @@ func (s *InstallerService) EnsureDependencies() error {
 	// Check ip6tables
 	if !s.commandExists("ip6tables") {
 		s.logger.Info().Msg("Установка ip6tables")
-		if err := s.installPackage("ip6tables", distro); err != nil {
+		if err := s.installPackage("iptables", distro); err != nil {
 			return fmt.Errorf("failed to install ip6tables: %w", err)
 		}
 		s.logger.Info().Msg("ip6tables установлен")

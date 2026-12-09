@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,171 +38,69 @@ func (s *UninstallerService) Uninstall(removeLogs bool) error {
 	s.logger.Info().Msg("=== Uninstall TrafficGuard ===")
 	s.logger.Info().Msg("TrafficGuard does not modify Linux routing tables (ip rule/ip route), skipping routing rollback")
 
-	s.stopAndDisableServices()
-	s.cleanupIPTablesRuntime()
-	if err := s.cleanupUFWBeforeRules(); err != nil {
-		s.logger.Warn().Err(err).Msg("Failed to cleanup UFW before.rules markers")
+	firewall := NewIptablesService(s.logger, s.cmdSvc, false)
+	if err := firewall.Persistence(false); err != nil {
+		return err
 	}
-	s.cleanupIPSet()
-	s.removeArtifacts(removeLogs)
-
-	if err := s.reloadSystemdDaemon(); err != nil {
-		s.logger.Warn().Err(err).Msg("Failed to reload systemd daemon")
+	if err := firewall.Stop(); err != nil {
+		return err
 	}
-
-	if err := s.reloadRsyslog(); err != nil {
-		s.logger.Warn().Err(err).Msg("Failed to reload rsyslog")
-	}
-
-	if err := s.persistFirewallState(); err != nil {
-		return fmt.Errorf("failed to persist firewall state: %w", err)
-	}
-
-	s.logger.Info().Msg("TrafficGuard uninstall completed")
-	return nil
-}
-
-func (s *UninstallerService) stopAndDisableServices() {
-	if !s.cmdSvc.CommandExists("systemctl") {
-		s.logger.Warn().Msg("systemctl not found, skipping service stop/disable")
-		return
-	}
-
-	services := []string{
-		"antiscan-aggregate.timer",
-		"antiscan-aggregate.service",
-		"antiscan-move-rules.service",
-		"antiscan-ipset-restore.service",
-	}
-
-	for _, serviceName := range services {
-		if err := s.cmdSvc.StopService(serviceName); err != nil {
-			s.logger.Warn().Err(err).Str("service", serviceName).Msg("Stop failed, continuing")
+	for _, family := range families {
+		raw, err := s.cmdSvc.RunOutput(family.tool, "-w", "5", "-S")
+		if err != nil {
+			return err
 		}
-		if err := s.cmdSvc.DisableService(serviceName); err != nil {
-			s.logger.Warn().Err(err).Str("service", serviceName).Msg("Disable failed, continuing")
+		if strings.Contains("\n"+raw+"\n", "\n-N "+chainName+"\n") {
+			if err := restoreFilter(family.tool, []string{"*filter", "-F " + chainName, "-X " + chainName, "COMMIT"}); err != nil {
+				return err
+			}
 		}
 	}
-}
-
-func (s *UninstallerService) cleanupIPTablesRuntime() {
-	s.cleanupIPTablesVersion(IPv4, "ufw-before-input", "iptables")
-	s.cleanupIPTablesVersion(IPv6, "ufw6-before-input", "ip6tables")
-}
-
-func (s *UninstallerService) cleanupIPTablesVersion(version IPVersion, ufwInputChain, command string) {
-	if err := s.iptablesCmd.UnlinkChainFromInput(version, chainName); err != nil {
-		s.logger.Warn().Err(err).Str("version", string(version)).Msg("Failed to unlink chain from INPUT, continuing")
-	}
-
-	if err := s.cmdSvc.Run(command, "-D", ufwInputChain, "-j", chainName); err != nil {
-		s.logger.Warn().Err(err).Str("version", string(version)).Msg("Failed to unlink chain from UFW input, continuing")
-	}
-
-	if !s.iptablesCmd.ChainExists(version, TableFilter, chainName) {
-		return
-	}
-
-	if err := s.iptablesCmd.FlushChain(version, TableFilter, chainName); err != nil {
-		s.logger.Warn().Err(err).Str("version", string(version)).Msg("Failed to flush chain, continuing")
-	}
-
-	if err := s.iptablesCmd.DeleteChain(version, TableFilter, chainName); err != nil {
-		s.logger.Warn().Err(err).Str("version", string(version)).Msg("Failed to delete chain, continuing")
-	}
-}
-
-func (s *UninstallerService) cleanupUFWBeforeRules() error {
-	changedV4, err := s.removeManagedUFWBlock(UFWBeforeRulesPath)
+	sets, err := s.cmdSvc.RunOutput("ipset", "list", "-name")
 	if err != nil {
 		return err
 	}
-
-	changedV6, err := s.removeManagedUFWBlock(UFW6BeforeRulesPath)
-	if err != nil {
+	for _, name := range strings.Fields(sets) {
+		if name == ipsetV4Name || name == ipsetV6Name {
+			if err := s.ipsetCmd.Destroy(name); err != nil {
+				return err
+			}
+		}
+	}
+	if err := s.StopAggregation(); err != nil {
 		return err
 	}
-
-	if (changedV4 || changedV6) && s.cmdSvc.CommandExists("ufw") {
-		if err := s.cmdSvc.Run("ufw", "reload"); err != nil {
-			s.logger.Warn().Err(err).Msg("Failed to reload UFW after cleanup")
+	if _, err := os.Stat("/run/traffic-guard-aggregate"); err == nil &&
+		firewall.Unit("antiscan-aggregate.service")["LoadState"] == "loaded" {
+		if err := s.cmdSvc.Run("systemctl", "clean", "--what=runtime", "antiscan-aggregate.service"); err != nil {
+			return err
 		}
 	}
-
-	return nil
+	_, logConfigErr := os.Stat(RsyslogConfigPath)
+	if err := s.removeArtifacts(removeLogs); err != nil {
+		return err
+	}
+	err = s.reloadSystemdDaemon()
+	if logConfigErr == nil && s.cmdSvc.IsServiceActive("rsyslog.service") {
+		err = errors.Join(err, restartRsyslog(s.cmdSvc))
+	}
+	return err
 }
 
-func (s *UninstallerService) removeManagedUFWBlock(path string) (bool, error) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("failed to read %s: %w", path, err)
+func (s *UninstallerService) StopAggregation() error {
+	fire := NewIptablesService(s.logger, s.cmdSvc, false)
+	timer := fire.Unit(timerUnit)
+	if timer["LoadState"] != "loaded" {
+		return nil
 	}
-
-	updated := string(content)
-	original := updated
-	blocksRemoved := 0
-
-	for {
-		start := strings.Index(updated, ufwManagedBlockStart)
-		if start == -1 {
-			break
-		}
-
-		endRel := strings.Index(updated[start:], ufwManagedBlockEnd)
-		if endRel == -1 {
-			s.logger.Warn().Str("path", path).Msg("Managed block start found but no end marker, skipping")
-			break
-		}
-
-		end := start + endRel + len(ufwManagedBlockEnd)
-		for end < len(updated) && (updated[end] == '\n' || updated[end] == '\r') {
-			end++
-		}
-
-		updated = updated[:start] + updated[end:]
-		blocksRemoved++
+	if err := s.cmdSvc.Run("systemctl", "disable", "--now", timerUnit); err != nil {
+		return err
 	}
-
-	if updated == original {
-		return false, nil
-	}
-
-	tmpPath := path + ".new"
-	if err := os.WriteFile(tmpPath, []byte(updated), 0640); err != nil {
-		return false, fmt.Errorf("failed to write %s: %w", tmpPath, err)
-	}
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		return false, fmt.Errorf("failed to replace %s: %w", path, err)
-	}
-
-	s.logger.Info().Str("path", path).Int("blocks", blocksRemoved).Msg("Removed TrafficGuard managed UFW blocks")
-	return true, nil
+	return s.cmdSvc.StopService("antiscan-aggregate.service")
 }
 
-func (s *UninstallerService) cleanupIPSet() {
-	for _, setName := range []string{ipsetV4Name, ipsetV6Name} {
-		if !s.ipsetCmd.Exists(setName) {
-			continue
-		}
-
-		if err := s.ipsetCmd.Flush(setName); err != nil {
-			s.logger.Warn().Err(err).Str("set", setName).Msg("Failed to flush ipset, continuing")
-		}
-		if err := s.ipsetCmd.Destroy(setName); err != nil {
-			s.logger.Warn().Err(err).Str("set", setName).Msg("Failed to destroy ipset, continuing")
-		}
-	}
-
-	if err := removeFileIfExists(IpsetConfigPath); err != nil {
-		s.logger.Warn().Err(err).Str("path", IpsetConfigPath).Msg("Failed to remove ipset config")
-	}
-}
-
-func (s *UninstallerService) removeArtifacts(removeLogs bool) {
+func (s *UninstallerService) removeArtifacts(removeLogs bool) error {
+	var cleanup error
 	paths := []string{
 		IpsetRestoreServicePath,
 		MoveRulesServicePath,
@@ -214,25 +113,26 @@ func (s *UninstallerService) removeArtifacts(removeLogs bool) {
 
 	for _, path := range paths {
 		if err := removeFileIfExists(path); err != nil {
-			s.logger.Warn().Err(err).Str("path", path).Msg("Failed to remove file, continuing")
+			cleanup = errors.Join(cleanup, fmt.Errorf("%s: %w", path, err))
 		}
 	}
 
 	if !removeLogs {
-		return
+		return cleanup
 	}
-
-	logFiles, err := filepath.Glob("/var/log/iptables-scanners-*")
-	if err != nil {
-		s.logger.Warn().Err(err).Msg("Failed to enumerate log files")
-		return
-	}
-
-	for _, logFile := range logFiles {
-		if err := removeFileIfExists(logFile); err != nil {
-			s.logger.Warn().Err(err).Str("path", logFile).Msg("Failed to remove log file")
+	for _, base := range []string{IPv4LogPath, IPv6LogPath, AggregateLogPath} {
+		cleanup = errors.Join(cleanup, removeFileIfExists(base))
+		logFiles, err := filepath.Glob(base + ".*")
+		cleanup = errors.Join(cleanup, err)
+		for _, logFile := range logFiles {
+			suffix := strings.TrimPrefix(logFile, base+".")
+			suffix = strings.TrimSuffix(suffix, ".gz")
+			if strings.Trim(suffix, "0123456789") == "" && suffix != "" {
+				cleanup = errors.Join(cleanup, removeFileIfExists(logFile))
+			}
 		}
 	}
+	return cleanup
 }
 
 func (s *UninstallerService) reloadSystemdDaemon() error {
@@ -241,49 +141,6 @@ func (s *UninstallerService) reloadSystemdDaemon() error {
 	}
 
 	return s.cmdSvc.DaemonReload()
-}
-
-func (s *UninstallerService) reloadRsyslog() error {
-	if !s.cmdSvc.CommandExists("systemctl") {
-		return nil
-	}
-
-	// Check if rsyslog service exists and is active
-	if err := s.cmdSvc.Run("systemctl", "is-active", "rsyslog"); err != nil {
-		s.logger.Debug().Msg("rsyslog is not active, skipping reload")
-		return nil
-	}
-
-	return s.cmdSvc.RestartService("rsyslog")
-}
-
-func (s *UninstallerService) persistFirewallState() error {
-	if s.cmdSvc.CommandExists("ufw") {
-		s.logger.Debug().Msg("UFW detected, skipping manual iptables persistence")
-		return nil
-	}
-
-	s.logger.Info().Msg("Persisting firewall state to /etc/iptables/")
-
-	if err := os.MkdirAll("/etc/iptables", 0755); err != nil {
-		return err
-	}
-
-	if err := s.iptablesCmd.Save(IPv4, IptablesRulesV4Path); err != nil {
-		return err
-	}
-
-	if err := s.iptablesCmd.Save(IPv6, IptablesRulesV6Path); err != nil {
-		return err
-	}
-
-	if s.cmdSvc.CommandExists("netfilter-persistent") {
-		if err := s.cmdSvc.Run("netfilter-persistent", "save"); err != nil {
-			s.logger.Warn().Err(err).Msg("netfilter-persistent save failed")
-		}
-	}
-
-	return nil
 }
 
 func removeFileIfExists(path string) error {
