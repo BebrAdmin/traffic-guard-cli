@@ -2,7 +2,7 @@ name: Release
 
 on:
   release:
-    types: [created]
+    types: [published]
 
 permissions:
   contents: write
@@ -40,16 +40,20 @@ jobs:
           # Linux 386
           CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-386 ./cmd
 
-      - name: Create checksums
+      - name: Generate the release installer and checksums
         run: |
+          sed -e "s|@RELEASE_REPO@|$GITHUB_REPOSITORY|" \
+            -e "s|@RELEASE_TAG@|$GITHUB_REF_NAME|" install.sh > dist/install.sh
+          bash -n dist/install.sh
           cd dist
-          sha256sum * > checksums.txt
+          sha256sum traffic-guard-linux-* > checksums.txt
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/traffic-guard-*
+            dist/install.sh
             dist/checksums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -15,7 +15,59 @@
 
 ## Сборка и установка
 
-Используйте Go версии из go.mod. Локальная сборка для x86-64:
+### Из публичного GitHub Release
+
+После публикации релиза дождитесь, пока в Assets появятся `install.sh`, бинарники и `checksums.txt`. GitHub Actions подставляет в релизный установщик имя репозитория и тег. Установщик выбирает бинарник по архитектуре и проверяет SHA-256.
+
+Только установить или обновить программу:
+
+```bash
+set -o pipefail
+curl -fsSL https://github.com/BebrAdmin/traffic-guard-cli/releases/latest/download/install.sh | sudo bash
+```
+
+Установить и применить профиль **Comprehensive** с логированием:
+
+```bash
+set -o pipefail
+curl -fsSL https://github.com/BebrAdmin/traffic-guard-cli/releases/latest/download/install.sh |
+  sudo bash -s -- --start-comprehensive
+```
+
+Для установки конкретной версии используйте URL вида `https://github.com/BebrAdmin/traffic-guard-cli/releases/download/v0.1.1/install.sh`. Эти команды берут установщик из **Assets**. Для запуска шаблона непосредственно из дерева исходников по-прежнему доступны `--binary` и `TRAFFIC_GUARD_REPO`. Если запускаете применение по SSH, при доступной настройке sudo используйте `sudo --preserve-env=SSH_CONNECTION bash -s -- --start-comprehensive`, чтобы проверка адреса SSH-клиента получила нужную переменную.
+
+### Вручную из локальной копии
+
+Установить готовый бинарник на Linux x86-64:
+
+```bash
+(cd dist && grep '  traffic-guard-linux-amd64$' checksums.txt | sha256sum -c -) &&
+  sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64
+```
+
+Установить локальный бинарник и сразу применить профиль:
+
+```bash
+sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64 --start-comprehensive
+```
+
+После любой установки без профиля запустите его отдельно:
+
+```bash
+sudo traffic-guard start comprehensive --enable-logging
+sudo traffic-guard status --verbose
+```
+
+Для применения тех же двух источников через исходный интерфейс:
+
+```bash
+sudo traffic-guard full \
+  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list \
+  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list \
+  --enable-logging
+```
+
+Используйте Go версии из go.mod для локальной сборки x86-64:
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/traffic-guard-linux-amd64 ./cmd
@@ -27,7 +79,6 @@ traffic-guard version
 
 Установщик генерирует Bash completion из установленного бинарника в `/usr/share/bash-completion/completions/traffic-guard`. Если загрузчик bash-completion активен, подсказки доступны в новой Bash-сессии без изменений `.bashrc`. Генератор для ручной настройки других оболочек доступен через `traffic-guard completion --help`.
 
-Для установки из своего репозитория релизов используйте `sudo env TRAFFIC_GUARD_REPO=OWNER/traffic-guard-cli bash install.sh`. Установщик выбирает ассет по архитектуре и проверяет SHA-256. `--dev` включает предварительные релизы. Автоматическая релизная сборка берёт версию из тега. Нумерация форка начинается с `0.1.0`, upstream-версия указана отдельно.
 
 ## Быстрый старт
 

@@ -9,13 +9,16 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Константы
-REPO="${TRAFFIC_GUARD_REPO:-}"
+RELEASE_REPO='@RELEASE_REPO@'
+RELEASE_TAG='@RELEASE_TAG@'
+REPO="${TRAFFIC_GUARD_REPO:-$RELEASE_REPO}"
 LOCAL_BINARY=""
 STAGE=""
 BINARY_NAME="traffic-guard"
 INSTALL_DIR="/usr/local/bin"
 LATEST_RELEASE_URL="https://github.com/${REPO}/releases/latest/download"
 DEV_MODE=false
+START_COMPREHENSIVE=false
 
 # Функция для вывода сообщений
 log_info() {
@@ -120,12 +123,14 @@ download_binary() {
     local base="$LATEST_RELEASE_URL"
     if [ "$DEV_MODE" = true ]; then
         local tag
-        tag=$(get_latest_release_tag)
+        tag=$(get_latest_release_tag) || return 1
         base="https://github.com/${REPO}/releases/download/${tag}"
+    elif [[ "$REPO" == "$RELEASE_REPO" && "$RELEASE_TAG" != @* ]]; then
+        base="https://github.com/$REPO/releases/download/$RELEASE_TAG"
     fi
-    fetch "$base/$asset" "$STAGE/$asset"
-    fetch "$base/checksums.txt" "$STAGE/checksums.txt"
-    (cd "$STAGE" && awk -v asset="$asset" '$2 == asset { print; found++ } END { if (found != 1) exit 1 }' checksums.txt > selected.sha256 && sha256sum --strict -c selected.sha256) >&2
+    fetch "$base/$asset" "$STAGE/$asset" || return 1
+    fetch "$base/checksums.txt" "$STAGE/checksums.txt" || return 1
+    (cd "$STAGE" && awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print; found++ } END { if (found != 1) exit 1 }' checksums.txt > selected.sha256 && sha256sum --strict -c selected.sha256) >&2 || return 1
     printf '%s\n' "$STAGE/$asset"
 }
 
@@ -162,11 +167,11 @@ install_completion() {
 
 # Проверка установки
 verify_installation() {
-    if command -v ${BINARY_NAME} &> /dev/null; then
-        local version=$(${BINARY_NAME} --version 2>&1 | head -n1)
+    local installed="$INSTALL_DIR/$BINARY_NAME" version
+    if version=$("$installed" --version 2>&1); then
         log_info "${BINARY_NAME} успешно установлен"
         log_info "Версия: ${version}"
-        log_info "Путь: $(which ${BINARY_NAME})"
+        log_info "Путь: $installed"
         return 0
     else
         log_error "Установка не удалась"
@@ -192,6 +197,8 @@ show_help() {
     echo "Использование: $0 [OPTIONS]" >&2
     echo "" >&2
     echo "Опции:" >&2
+    echo "  --binary PATH          Установить локальный бинарник" >&2
+    echo "  --start-comprehensive  После установки применить Comprehensive с логированием" >&2
     echo "  --dev       Установить последний релиз (включая pre-release)" >&2
     echo "  --help      Показать эту справку" >&2
     echo "" >&2
@@ -209,6 +216,10 @@ parse_args() {
                 ;;
             --dev)
                 DEV_MODE=true
+                shift
+                ;;
+            --start-comprehensive)
+                START_COMPREHENSIVE=true
                 shift
                 ;;
             --help|-h)
@@ -245,8 +256,8 @@ main() {
         [[ -f "$LOCAL_BINARY" && "$DEV_MODE" == false ]] || { log_error "Нужен обычный файл и режим без --dev"; exit 1; }
         install_binary "$LOCAL_BINARY"
     else
-        [[ "$REPO" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ && "$REPO" != dotX12/traffic-guard ]] ||
-            { log_error "Укажите TRAFFIC_GUARD_REPO с репозиторием релизов TrafficGuard CLI или используйте --binary PATH"; exit 1; }
+        [[ "$REPO" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ && "${REPO,,}" != dotx12/traffic-guard ]] ||
+            { log_error "Используйте install.sh из GitHub Release, --binary PATH или задайте TRAFFIC_GUARD_REPO"; exit 1; }
         STAGE=$(mktemp -d)
         trap 'rm -rf -- "$STAGE"' EXIT
         local downloaded
@@ -258,6 +269,10 @@ main() {
 
     # Проверка
     if verify_installation; then
+        if [ "$START_COMPREHENSIVE" = true ]; then
+            "$INSTALL_DIR/$BINARY_NAME" start comprehensive --enable-logging </dev/null
+            return
+        fi
         echo "" >&2
         show_usage
         exit 0
