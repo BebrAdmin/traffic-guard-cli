@@ -1,453 +1,179 @@
-# TrafficGuard
+# TrafficGuard CLI
 
-Утилита для блокировки сканеров портов через iptables и ipset с поддержкой логирования и агрегации статистики.
+Утилита для фильтрации входящих IPv4- и IPv6-пакетов по спискам адресов и сетей. Основана на [TrafficGuard 0.0.5](https://github.com/dotX12/traffic-guard/tree/0594f8241a37d20876ebafada6e80ca2fa597900), коммит `0594f82`. Фильтрация выполняется в ядре через iptables и ipset. Управление, статус и просмотр журналов доступны в одной команде `traffic-guard`.
 
 ## Содержание
 
-- [О проекте](#о-проекте)
-  - [Зачем это нужно?](#зачем-это-нужно)
-  - [Способы использования](#способы-использования)
-  - [Правовой статус и легальность](#правовой-статус-и-легальность)
+- [Сборка и установка](#сборка-и-установка)
 - [Быстрый старт](#быстрый-старт)
-- [Установка](#установка)
-  - [Автоматическая установка](#автоматическая-установка)
-  - [Ручная установка](#ручная-установка)
-- [Возможности](#возможности)
-- [Использование](#использование)
-  - [Публичные списки](#публичные-списки)
-  - [Примеры использования](#примеры-использования)
-  - [Опции](#опции)
-- [Удаление (uninstall)](#удаление-uninstall)
+- [Команды](#команды)
+- [Совместимость](#совместимость)
 - [Логирование](#логирование)
-  - [Конфигурация](#конфигурация)
-  - [Файлы логов](#файлы-логов)
-  - [Формат агрегированного CSV](#формат-агрегированного-csv)
-  - [Лимиты логирования](#лимиты-логирования)
-  - [Просмотр логов](#просмотр-логов)
-- [Что создается в системе](#что-создается-в-системе)
+- [Системные файлы и удаление](#системные-файлы-и-удаление)
+- [Тестирование](#тестирование)
 - [Лицензия](#лицензия)
 
----
+## Сборка и установка
 
-## О проекте
+### Из публичного GitHub Release
 
-### Зачем это нужно?
+После публикации релиза дождитесь, пока в Assets появятся `install.sh`, бинарники и `checksums.txt`. GitHub Actions подставляет в релизный установщик имя репозитория и тег. Установщик выбирает бинарник по архитектуре и проверяет SHA-256.
 
-**TrafficGuard** - это инструмент сетевой безопасности, который защищает ваш сервер от автоматизированного сканирования портов и несанкционированных попыток подключения.
-
-**Основные проблемы, которые решает:**
-
-1. **Массовое сканирование портов** - различные сканеры постоянно проверяют открытые порты на серверах в интернете, создавая ненужную нагрузку и потенциальные риски безопасности
-
-2. **Нагрузка на сервисы** - каждая попытка подключения потребляет ресурсы сервера (CPU, память, сетевой трафик). При массовом сканировании это может замедлить работу легитимных сервисов
-
-3. **Риски безопасности** - сканирование часто является первым этапом атаки. Злоумышленники ищут уязвимые сервисы и открытые порты для эксплуатации
-
-4. **Засорение логов** - попытки подключения от сканеров заполняют системные логи, затрудняя анализ реальных проблем
-
-5. **Неэффективное использование ресурсов** - ваши сервисы (веб-сервер, SSH, база данных) тратят время на обработку запросов от сканеров вместо обслуживания реальных пользователей
-
-**TrafficGuard блокирует весь трафик с известных IP-адресов сканеров на уровне сетевого фильтра (iptables), до того как пакеты достигнут ваших сервисов.**
-
-### Способы использования
-
-#### 1. Базовая защита сервера
-
-Защитите ваш VPS/сервер от массовых сканеров:
+Только установить или обновить программу:
 
 ```bash
-sudo traffic-guard full \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list
+set -o pipefail
+curl -fsSL https://github.com/BebrAdmin/traffic-guard-cli/releases/latest/download/install.sh | sudo bash
 ```
 
-**Результат:** Весь трафик с IP-адресов известных сканеров будет отброшен на уровне firewall, не достигая ваших сервисов.
+Установить и применить профиль **Comprehensive** с логированием:
 
-#### 2. Защита с мониторингом
+```bash
+set -o pipefail
+curl -fsSL https://github.com/BebrAdmin/traffic-guard-cli/releases/latest/download/install.sh |
+  sudo bash -s -- --start-comprehensive
+```
 
-Включите логирование, чтобы видеть статистику блокировок:
+Для установки конкретной версии используйте URL вида `https://github.com/BebrAdmin/traffic-guard-cli/releases/download/v0.1.1/install.sh`. Эти команды берут установщик из **Assets**. Для запуска шаблона непосредственно из дерева исходников по-прежнему доступны `--binary` и `TRAFFIC_GUARD_REPO`. Если запускаете применение по SSH, при доступной настройке sudo используйте `sudo --preserve-env=SSH_CONNECTION bash -s -- --start-comprehensive`, чтобы проверка адреса SSH-клиента получила нужную переменную.
+
+### Вручную из локальной копии
+
+Установить готовый бинарник на Linux x86-64:
+
+```bash
+(cd dist && grep '  traffic-guard-linux-amd64$' checksums.txt | sha256sum -c -) &&
+  sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64
+```
+
+Установить локальный бинарник и сразу применить профиль:
+
+```bash
+sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64 --start-comprehensive
+```
+
+После любой установки без профиля запустите его отдельно:
+
+```bash
+sudo traffic-guard start comprehensive --enable-logging
+sudo traffic-guard status --verbose
+```
+
+Для применения тех же двух источников через исходный интерфейс:
 
 ```bash
 sudo traffic-guard full \
   -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list \
-  --enable-logging
-```
-
-**Результат:** Дополнительно получаете CSV-файл с агрегированной статистикой: какие IP пытались подключиться, из каких сетей (ASN, NETNAME), сколько раз.
-
-#### 3. Комплексная защита
-
-Используйте несколько списков блокировки для максимальной защиты:
-
-```bash
-sudo traffic-guard full \
   -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list \
   --enable-logging
 ```
 
-**Результат:** Блокируются как публичные сканеры, так и специфические подсети государственных организаций, проводящих массовое сканирование.
-
-#### 4. Собственные списки блокировки
-
-Создайте собственный список IP/подсетей для блокировки:
+Используйте Go версии из go.mod для локальной сборки x86-64:
 
 ```bash
-# Создайте файл с подсетями (по одной на строку)
-cat > /tmp/my-blocklist.txt <<EOF
-192.168.1.0/24
-10.0.0.0/8
-2001:db8::/32
-EOF
-
-# Разместите файл на веб-сервере или используйте file://
-sudo traffic-guard full -u file:///tmp/my-blocklist.txt
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/traffic-guard-linux-amd64 ./cmd
+sudo bash install.sh --binary ./dist/traffic-guard-linux-amd64
+traffic-guard version
 ```
 
-### Правовой статус и легальность
+Другие цели — `GOARCH=arm64`, `GOARCH=386` и `GOARCH=arm GOARM=6`. Для готовых артефактов сверяйте нужный бинарник с `dist/checksums.txt`. Установщик размещает бинарник в `/usr/local/bin/traffic-guard`. Повторный запуск заменяет бинарник отдельно от правил и сохранённого профиля.
 
-**⚖️ ВАЖНОЕ ЮРИДИЧЕСКОЕ РАЗЪЯСНЕНИЕ**
+Установщик генерирует Bash completion из установленного бинарника в `/usr/share/bash-completion/completions/traffic-guard`. Если загрузчик bash-completion активен, подсказки доступны в новой Bash-сессии без изменений `.bashrc`. Генератор для ручной настройки других оболочек доступен через `traffic-guard completion --help`.
 
-#### Что это такое юридически?
-
-**TrafficGuard является легальным инструментом сетевой безопасности класса "firewall" (межсетевой экран).**
-
-#### Правовая квалификация
-
-1. **Это обычный firewall** - TrafficGuard использует стандартные механизмы Linux (iptables/ipset), которые являются штатными компонентами операционной системы для управления сетевым трафиком
-
-2. **Законное право на защиту** - владелец сервера/инфраструктуры имеет полное законное право контролировать входящие соединения и блокировать нежелательный трафик
-
-3. **Аналог антивируса** - так же как антивирус блокирует вредоносные программы, TrafficGuard блокирует подозрительный сетевой трафик
-
-#### Что делает утилита с точки зрения закона?
-
-- ✅ **Блокирует входящие подключения** к вашему серверу с определенных IP-адресов
-- ✅ **Не осуществляет атаки** на другие системы
-- ✅ **Не перехватывает чужой трафик**
-- ✅ **Не нарушает работу других систем**
-- ✅ **Защищает только вашу инфраструктуру**
-
-Это аналогично тому, как вы закрываете дверь в свой дом или устанавливаете сигнализацию.
-
-#### Правовые основания (Российская Федерация)
-
-**Статья 16 Федерального закона от 27.07.2006 N 149-ФЗ "Об информации":**
-
-> Владелец информационной системы вправе устанавливать ограничения доступа к информации
-
-**Статья 209 ГК РФ (право собственности):**
-
-> Собственник вправе по своему усмотрению совершать в отношении принадлежащего ему имущества любые действия
-
-**Федеральный закон от 27.07.2006 N 152-ФЗ "О персональных данных":**
-
-> Оператор обязан принимать необходимые меры по защите персональных данных
-
-#### Может ли быть привлечение к ответственности?
-
-**НЕТ**, если вы:
-
-- Используете утилиту для защиты **собственной инфраструктуры**
-- Блокируете только **входящий трафик на свой сервер**
-- Не используете для атак или нарушения работы других систем
-
-**TrafficGuard НЕ является:**
-
-- ❌ Средством взлома
-- ❌ Инструментом DDoS-атак
-- ❌ ПО для незаконного доступа к информации
-- ❌ Средством обхода защиты
-
-**Вы имеете право решать, кто может подключаться к вашему серверу.**
-
-#### Для государственных органов
-
-Если представители правоохранительных органов интересуются этой утилитой:
-
-**TrafficGuard - это стандартный межсетевой экран (firewall), который:**
-
-1. Использует только легальные системные компоненты Linux (iptables, ipset)
-2. Блокирует входящие соединения к защищаемому серверу
-3. Не осуществляет никаких активных действий в сторону других систем
-4. Является инструментом защиты информации, аналогичным коммерческим решениям (Cisco ASA, pfSense, и т.д.)
-5. Реализует требования по защите информации согласно 152-ФЗ и другим нормативным актам
-
-**Использование данной утилиты является законным осуществлением права на защиту собственной информационной инфраструктуры.**
-
-#### Рекомендации
-
-- ✅ Используйте для защиты собственных серверов
-- ✅ Документируйте настройки безопасности
-- ✅ Храните логи в соответствии с требованиями законодательства
-- ❌ Не используйте для блокировки доступа к чужим ресурсам
-- ❌ Не используйте в составе инфраструктуры для незаконной деятельности
-
----
 
 ## Быстрый старт
 
-Установка и запуск за 30 секунд:
-
 ```bash
-# 1. Установка
-curl -fsSL https://raw.githubusercontent.com/dotX12/traffic-guard/master/install.sh | sudo bash
-
-# 2. Запуск с базовой защитой
-sudo traffic-guard full \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list
-
-# 3. (Опционально) Проверка статистики блокировок через 10 минут
-tail -f /var/log/iptables-scanners-aggregate.csv
+sudo traffic-guard
+sudo traffic-guard start comprehensive --enable-logging
+sudo traffic-guard status --verbose
 ```
 
-## Установка
+Без аргументов в терминале открывается меню, при перенаправленном stdin выводится справка. Цвет зависит от терминала. `NO_COLOR=1` и `TERM=dumb` дают монохромный вывод. В подменю `0` возвращает назад, в главном меню завершает сеанс. Ctrl+C во время потока журнала возвращает в подменю логов. Меню использует отдельный экран терминала. Подробные результаты показываются с доступом к прокрутке и остаются до Enter.
 
-### Автоматическая установка
-
-Скачайте и запустите установочный скрипт:
+`antiscanner` использует [список сканеров](https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list), `government` — [список government networks](https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list), `comprehensive` — оба. Для `custom` укажите собственные источники через повторяемый `-u`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dotX12/traffic-guard/master/install.sh | sudo bash
+sudo traffic-guard start custom -u file:///absolute/path/networks.list --enable-logging=false
+sudo traffic-guard full -u https://example.com/ipv4.list -u https://example.com/ipv6.list --enable-logging
 ```
 
-или
+Поддерживаются HTTP(S) и абсолютные URL `file:///`. Записи IP/CIDR нормализуются и объединяются без дубликатов. Недоступный, пустой, некорректный источник и совпадение с адресом SSH-клиента из `SSH_CONNECTION` останавливают применение до замены наборов. Для этой проверки при необходимости сохраняйте переменную при запуске через sudo.
 
-```bash
-wget -qO- https://raw.githubusercontent.com/dotX12/traffic-guard/master/install.sh | sudo bash
-```
+## Команды
 
-Скрипт автоматически:
+| Команда | Действие |
+|---|---|
+| `help`, `version`, `presets` | Меню, справка, версия и доступные профили |
+| `start [PROFILE]` | Применить встроенный или ранее сохранённый профиль. Новые пресеты по умолчанию включают логирование |
+| `full -u URL` | Совместимая команда. Обязателен хотя бы один `-u`, логирование по умолчанию выключено |
+| `restart`, `update` | Заново загрузить сохранённые источники и применить профиль |
+| `stop` | Убрать живые переходы в цепочку, сохранив наборы, профиль и настройку автозагрузки |
+| `enable`, `disable` | Изменить восстановление при загрузке. Существующие живые переходы сохраняются |
+| `status [--verbose]` | Живая фильтрация, автозагрузка, профиль, правила логирования, доставка логов и агрегация |
+| `logs [aggregate / ipv4 / ipv6 / service]` | Просмотр CSV, пакетных логов и журнала агрегатора |
+| `aggregator status`, `aggregator logs` | Состояние таймера и журнал oneshot-службы |
+| `doctor [--network]` | Проверка окружения. Фиды скачиваются только по запросу `--network` |
+| `reset [--yes]` | Снять управляемую конфигурацию, сохранив бинарник и логи |
+| `uninstall [--yes] [--remove-binary] [--remove-logs]` | Снять управляемые компоненты, по флагам удалить бинарник или логи |
 
-- Определит архитектуру системы (amd64, 386, arm, arm64)
-- Скачает последний релиз для вашей системы
-- Установит бинарник в `/usr/local/bin`
-- Выдаст права на выполнение
+После временного `stop` защита может вернуться при перезагрузке или при reload активного UFW с сохранённым блоком. Для постоянной остановки выполните `disable`, затем `stop`, либо выберите **Stop persistently** в меню. Профиль остаётся доступен для повторного применения.
 
-### Ручная установка
+В Maintenance обычный сброс и обычный uninstall объединены в одно действие. Обе прямые команды сохранены. Полное удаление предлагает выбрать судьбу логов и требует отдельного подтверждения.
 
-1. Скачайте нужный бинарник из [последнего релиза](https://github.com/dotX12/traffic-guard/releases/latest):
+## Совместимость
 
-   - `traffic-guard-linux-amd64` - для 64-битных систем
-   - `traffic-guard-linux-386` - для 32-битных систем
-   - `traffic-guard-linux-arm` - для ARM
-   - `traffic-guard-linux-arm64` - для ARM64
+| Окружение | Поведение |
+|---|---|
+| UFW активен | Живые переходы в UFW; восстановление из помеченных блоков в `before.rules` и `before6.rules` |
+| UFW установлен, но выключен | Прямые переходы INPUT и управляемые файлы boot restore. Если впоследствии включаете UFW, повторите `traffic-guard start` для переноса переходов в UFW |
+| UFW отсутствует | Прямые переходы INPUT; для восстановления используется netfilter-persistent |
+| systemd работает | Доступны boot restore и плановая агрегация |
+| systemd недоступен | Явно запустите `start PROFILE --runtime-only --enable-logging=false` или `full -u URL --runtime-only`. Нужны установленные iptables и ipset и доступ к netfilter |
+| IPv4 и IPv6 доступны | Полный двухстековый режим |
+| IPv6 отключён только в UFW | Трафик IPv6 фильтруется через прямой INPUT при доступной таблице ядра |
+| IPv6 отключён в ядре или таблица недоступна | Применение останавливается до замены рабочих наборов. Отдельный IPv4-only режим отсутствует |
 
-2. Установите:
-
-```bash
-sudo mv traffic-guard-linux-* /usr/local/bin/traffic-guard
-sudo chmod +x /usr/local/bin/traffic-guard
-```
-
-## Возможности
-
-- 📥 Скачивание списков подсетей сканеров из внешних источников
-- 🛡️ Автоматическая настройка iptables/ip6tables правил
-- 📊 Управление ipset наборами для IPv4 и IPv6
-- 📝 Легковесное логирование с агрегацией (опционально)
-- 🔄 Автоматическое сохранение правил для применения после перезагрузки
-
-## Использование
-
-### ⚠️ Важно
-
-**Обязательно** необходимо передать один или несколько URL с списками подсетей через параметр `-u`:
-
-```bash
-sudo traffic-guard full -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list
-```
-
-Можно указать несколько источников:
-
-```bash
-sudo traffic-guard full \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list \
-  --enable-logging
-```
-
-### Публичные списки
-
-Готовые списки подсетей сканеров доступны в репозитории:
-**[shadow-netlab/traffic-guard-lists](https://github.com/shadow-netlab/traffic-guard-lists/tree/main)**
-
-Доступные списки:
-
-- `public/antiscanner.list` - список от **[zakachkin/AntiScanner](https://github.com/zakachkin/AntiScanner)**
-- `public/government_networks.list` - подсети различных сканеров государственных организаций
-
-### Примеры использования
-
-Базовая блокировка без логирования:
-
-```bash
-sudo traffic-guard full \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list
-```
-
-С включенным логированием:
-
-```bash
-sudo traffic-guard full \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list \
-  -u https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list \
-  --enable-logging
-```
-
-### Опции
-
-- **`-u, --urls`** (обязательно) - URL для скачивания подсетей. Можно указать несколько раз
-- `-l, --enable-logging` - включить логирование заблокированных подключений
-- `--log-level` - уровень логирования (debug, info, warn, error). По умолчанию: info
-
-## Удаление (uninstall)
-
-Команда `uninstall` пошагово удаляет изменения, внесенные TrafficGuard:
-
-- удаляет правила и цепочку `SCANNERS-BLOCK` из `iptables/ip6tables`
-- удаляет managed-блоки из `/etc/ufw/before.rules` и `/etc/ufw/before6.rules`
-- удаляет наборы `ipset` (`SCANNERS-BLOCK-V4`, `SCANNERS-BLOCK-V6`) и `/etc/ipset.conf`
-- останавливает и отключает сервисы `antiscan-*`, удаляет созданные unit-файлы
-- удаляет конфиги rsyslog/logrotate и скрипт агрегации
-
-Что **не** делает uninstall по умолчанию:
-
-- не удаляет системные пакеты (`iptables`, `ipset`, `netfilter-persistent`)
-- не удаляет логи в `/var/log` (для этого используйте `--remove-logs`)
-- не изменяет состояние UFW (active/inactive), кроме reload при очистке managed-блоков
-- не откатывает таблицы маршрутизации, так как TrafficGuard их не модифицирует
-
-Примеры:
-
-```bash
-# Интерактивное удаление
-sudo traffic-guard uninstall
-
-# Удаление без подтверждения
-sudo traffic-guard uninstall --yes
-
-# Удаление с очисткой логов
-sudo traffic-guard uninstall --yes --remove-logs
-```
-
-### Интеграционный тест full -> uninstall
-
-Для проверки сценария на чистой Linux VM есть отдельный интеграционный скрипт:
-
-```bash
-sudo ./tests/integration/full_uninstall_flow.sh
-```
-
-Что делает сценарий:
-
-- запускает `full` с реальными публичными списками:
-  - `https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list`
-  - `https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list`
-- проверяет создание `ipset`, `iptables/ip6tables` цепочек и служебных файлов
-- если на хосте доступен `rsyslog`, дополнительно проверяет артефакты логирования
-- запускает `uninstall --yes` и проверяет, что артефакты удалены
-- повторяет цикл и проверяет `uninstall --yes --remove-logs`
-
-Требования:
-
-- Linux
-- root права
-- установленный `systemd`
-- доступ в интернет к `raw.githubusercontent.com`
-- запуск только на изолированной тестовой VM (не production)
-- наличие go, iptables, ip6tables, iptables-save, ip6tables-save, ipset
-
-Проверялось на debian 13.
+`--runtime-only` пропускает запись boot-конфигурации при применении. На машине с ранее включённым boot restore используйте `disable` для снятия старых сохранённых правил. Смена бэкенда внешним администратором требует повторного применения профиля. WiFi, прокси и контейнерный трафик фильтруются только в той мере, в которой они используют управляемую входящую цепочку INPUT.
 
 ## Логирование
 
-### Конфигурация
-
-При включении логирования (`--enable-logging`) создаются:
-
-1. **`/etc/rsyslog.d/10-iptables-scanners.conf`** - конфигурация rsyslog
-2. **`/etc/logrotate.d/iptables-scanners`** - ротация логов (каждый час, хранится 2 часа)
-3. **`/usr/local/bin/antiscan-aggregate-logs.sh`** - скрипт агрегации
-4. **`/etc/systemd/system/antiscan-aggregate.service`** - systemd service
-5. **`/etc/systemd/system/antiscan-aggregate.timer`** - systemd timer (каждые 10 секунд)
-
-### Файлы логов
-
-- **`/var/log/iptables-scanners-ipv4.log`** - сырые логи IPv4 (обрабатываются каждые 30 сек)
-- **`/var/log/iptables-scanners-ipv6.log`** - сырые логи IPv6 (обрабатываются каждые 30 сек)
-- **`/var/log/iptables-scanners-aggregate.csv`** - агрегированная статистика в CSV формате
-
-### Формат агрегированного CSV
-
-Файл `/var/log/iptables-scanners-aggregate.csv` содержит статистику с автоматическим whois lookup:
-
-```csv
-IP_TYPE|IP_ADDRESS|ASN|NETNAME|COUNT|LAST_SEEN
-v4|85.142.100.138|AS49505|JSCCYBEROK-NET|237|2026-01-25T17:08:01.123456+03:00
-v6|2001:db8::1|AS12345|EXAMPLE-NET|12|2026-01-25T17:08:05.987654+03:00
-```
-
-**Поля:**
-
-- `IP_TYPE` - тип IP (v4/v6)
-- `IP_ADDRESS` - IP адрес сканера
-- `ASN` - номер автономной системы (из whois)
-- `NETNAME` - имя сети (из whois)
-- `COUNT` - количество попыток подключения
-- `LAST_SEEN` - время последней попытки
-
-**Особенности:**
-
-- Whois lookup с кэшированием (не повторяется для одного IP)
-- Таймаут lookup: 3 секунды
-- CSV отсортирован по COUNT (самые активные сверху)
-
-### Лимиты логирования
-
-- Максимум **10 записей в минуту** на каждый IP (чтобы не засорять логи)
-- Топ-50 активных IP в каждом интервале агрегации
-
-### Просмотр логов
+Пакетные правила LOG сохраняют исходные ограничения 10 сообщений в минуту и burst 5 на семейство. Rsyslog записывает `/var/log/iptables-scanners-ipv4.log` и `/var/log/iptables-scanners-ipv6.log`. Агрегатор обновляет `/var/log/iptables-scanners-aggregate.csv` через systemd, с интервалом порядка **30 секунд** после активации и с учётом времени выполнения. Формат CSV остаётся `IP_TYPE|IP_ADDRESS|ASN|NETNAME|COUNT|LAST_SEEN`. WHOIS используется для необязательного обогащения ASN и NETNAME.
 
 ```bash
-# Последние агрегированные данные
-tail -f /var/log/iptables-scanners-aggregate.csv
-
-# Статус systemd timer
-systemctl status antiscan-aggregate.timer
-
-# Логи агрегатора
-journalctl -u antiscan-aggregate.service -f
+sudo traffic-guard logs                         # поток CSV
+sudo traffic-guard logs --lines 50              # последние 50 строк CSV
+sudo traffic-guard logs ipv4 --lines 20          # снимок IPv4
+sudo traffic-guard logs ipv6 --follow            # поток с учётом ротации
+sudo traffic-guard aggregator logs --follow    # journal
 ```
 
-## Что создается в системе
+Для явно выбранного журнала по умолчанию показывается снимок. Флаг `--follow` переключает его в поток. Успешная oneshot-служба может быть `inactive` между запусками; главное меню показывает **Healthy**, когда таймер активен и уже есть успешное завершение. Подробный статус показывает дату или интервал до следующего запуска, когда systemd его публикует.
 
-### iptables
+## Системные файлы и удаление
 
-- **Цепочка**: `SCANNERS-BLOCK`
-- **Правила**:
-  - IPv4: `INPUT -j SCANNERS-BLOCK`
-  - IPv6: `INPUT -j SCANNERS-BLOCK`
-  - `SCANNERS-BLOCK -m set --match-set SCANNERS-BLOCK-V4 src -j DROP` (IPv4)
-  - `SCANNERS-BLOCK -m set --match-set SCANNERS-BLOCK-V6 src -j DROP` (IPv6)
+Живые цепочки `SCANNERS-BLOCK` и наборы `SCANNERS-BLOCK-V4/V6` совместимы с предыдущими установками. Профиль хранится в `/etc/traffic-guard/profile.json`. Для загрузки используются применимые файлы UFW, netfilter-persistent и `antiscan-ipset-restore.service`. Для логирования используются существующие пути rsyslog, logrotate, `antiscan-aggregate.service` и `antiscan-aggregate.timer`.
 
-С логированием добавляются дополнительные правила с rate-limit.
+```bash
+sudo traffic-guard reset --yes
+sudo traffic-guard uninstall --yes --remove-binary
+sudo traffic-guard uninstall --yes --remove-binary --remove-logs
+```
 
-### ipset
+Удаляются собственные правила, блоки и записи наборов. Остальные строки `/etc/ipset.conf` и файлов netfilter-persistent сохраняются, как и настройки UFW и установленные системные пакеты.
 
-- **Наборы**:
-  - `SCANNERS-BLOCK-V4` - hash:net для IPv4
-  - `SCANNERS-BLOCK-V6` - hash:net для IPv6
-- **Конфигурация**: `/etc/ipset.conf`
+## Тестирование
 
-### Автозагрузка
+```bash
+go test ./...
+go vet ./...
+# Сетевой сценарий предназначен для выделенной VM или отдельного namespace с собственной ФС
+sudo bash tests/integration/full_uninstall_flow.sh
+```
 
-Правила автоматически сохраняются:
+Сценарий проверяет управление UFW и жизненный цикл исходных команд, поэтому используйте выделенное тестовое окружение. Для передачи готового бинарника задайте `TRAFFIC_GUARD_BIN` с абсолютным путём.
 
-- **Debian/Ubuntu**: `/etc/iptables/rules.v4`, `/etc/iptables/rules.v6`
-- **RedHat/CentOS**: через `service iptables save`
+Фактические результаты, вывод терминала и размер сборки приведены в [отчёте о проверке](TESTING.md).
 
 ## Лицензия
 
-MIT
+MIT. [Лицензия и авторство оригинального проекта](LICENSE).

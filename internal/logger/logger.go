@@ -4,6 +4,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -13,12 +14,18 @@ type Logger struct {
 	zerolog.Logger
 }
 
+func colorDisabled() bool {
+	_, plain := os.LookupEnv("NO_COLOR")
+	fd := os.Stderr.Fd()
+	return plain || os.Getenv("TERM") == "dumb" || !(isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd))
+}
+
 // New creates a new console logger with pretty output
 func New() *Logger {
 	output := zerolog.ConsoleWriter{
 		Out:        os.Stderr,
 		TimeFormat: time.RFC3339,
-		NoColor:    false,
+		NoColor:    colorDisabled(),
 	}
 
 	logger := zerolog.New(output).
@@ -34,7 +41,7 @@ func NewWithLevel(level string) *Logger {
 	output := zerolog.ConsoleWriter{
 		Out:        os.Stderr,
 		TimeFormat: time.RFC3339,
-		NoColor:    false,
+		NoColor:    colorDisabled(),
 	}
 
 	logLevel := parseLevel(level)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/rs/zerolog"
 )
@@ -23,6 +24,11 @@ func NewLoggingService(logger zerolog.Logger) *LoggingService {
 // Setup configures rsyslog, logrotate, and aggregation script
 func (s *LoggingService) Setup() error {
 	s.logger.Info().Msg("Настройка логирования")
+
+	previousConfig, err := optionalFile(RsyslogConfigPath)
+	if err != nil {
+		return err
+	}
 
 	// Create rsyslog config
 	if err := s.setupRsyslog(); err != nil {
@@ -50,8 +56,11 @@ func (s *LoggingService) Setup() error {
 	}
 
 	// Reload rsyslog
-	if err := s.reloadRsyslog(); err != nil {
-		s.logger.Warn().Err(err).Msg("Не удалось перезагрузить rsyslog, может потребоваться ручная перезагрузка")
+	cmd := NewCommandService(s.logger)
+	if previousConfig != RsyslogConfigTemplate || !cmd.IsServiceActive("rsyslog.service") {
+		if err := restartRsyslog(cmd); err != nil {
+			return fmt.Errorf("reload rsyslog: %w", err)
+		}
 	}
 
 	s.logger.Info().Msg("Конфигурация логирования готова")
@@ -144,27 +153,35 @@ func (s *LoggingService) setupCronJob() error {
 
 	// Reload systemd daemon
 	if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
-		s.logger.Warn().Err(err).Msg("Не удалось перезапустить systemd daemon")
+		return fmt.Errorf("reload systemd: %w", err)
 	}
 
 	// Enable and start timer
 	if err := exec.Command("systemctl", "enable", "antiscan-aggregate.timer").Run(); err != nil {
-		s.logger.Warn().Err(err).Msg("Не удалось включить antiscan-aggregate")
+		return fmt.Errorf("enable aggregation timer: %w", err)
 	}
 
 	if err := exec.Command("systemctl", "start", "antiscan-aggregate.timer").Run(); err != nil {
-		s.logger.Warn().Err(err).Msg("Не удалось включить timer")
+		return fmt.Errorf("start aggregation timer: %w", err)
 	}
 
 	s.logger.Info().Msg("Systemd timer включен и запущен (каждые 30 секунд)")
 	return nil
 }
 
-// reloadRsyslog restarts rsyslog service
-func (s *LoggingService) reloadRsyslog() error {
-	if err := exec.Command("systemctl", "restart", "rsyslog").Run(); err != nil {
-		return err
+func restartRsyslog(cmd *CommandService) error {
+	const unit = "rsyslog.service"
+	output, err := cmd.RunOutputQuiet("systemctl", "restart", unit)
+	if err == nil {
+		return nil
 	}
-	s.logger.Info().Msg("Rsyslog перезапущен")
-	return nil
+	result, resultErr := cmd.RunOutputQuiet("systemctl", "show", unit, "--property=Result", "--value")
+	if resultErr == nil && strings.TrimSpace(result) == "start-limit-hit" {
+		// The attempted restart stopped the logger. Recover it after systemd rejected the start.
+		if err := cmd.Run("systemctl", "reset-failed", unit); err != nil {
+			return err
+		}
+		return cmd.StartService(unit)
+	}
+	return fmt.Errorf("restart %s: %w: %s", unit, err, output)
 }

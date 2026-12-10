@@ -3,7 +3,11 @@ package service
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -44,29 +48,38 @@ func (d *Downloader) Download(urls []string) (*domain.NetworkList, error) {
 
 		subnets, err := d.downloadSingle(url)
 		if err != nil {
-			d.logger.Warn().
-				Err(err).
-				Str("url", url).
-				Msg("Не удалось загрузить из URL, пропуск")
-			continue
+			return nil, fmt.Errorf("source %d: %w", i+1, err)
 		}
-
 		added := 0
-		for _, subnet := range subnets {
-			subnet = strings.TrimSpace(subnet)
-			if subnet == "" || strings.HasPrefix(subnet, "#") {
+		usable := false
+		for line, text := range subnets {
+			token, _, _ := strings.Cut(text, "#")
+			token = strings.TrimSpace(token)
+			if token == "" {
 				continue
 			}
-
-			// Skip duplicates
+			prefix, err := netip.ParsePrefix(token)
+			if err != nil {
+				addr, addrErr := netip.ParseAddr(token)
+				if addrErr != nil || addr.Zone() != "" {
+					return nil, fmt.Errorf("source %d line %d: invalid IP or CIDR", i+1, line+1)
+				}
+				prefix = netip.PrefixFrom(addr, addr.BitLen())
+			}
+			if prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+				return nil, fmt.Errorf("source %d line %d: unsupported prefix", i+1, line+1)
+			}
+			usable = true
+			subnet := prefix.Masked().String()
 			if seenSubnets[subnet] {
 				continue
 			}
 			seenSubnets[subnet] = true
-
-			isIPv6 := isIPv6Subnet(subnet)
-			networks.Add(subnet, isIPv6)
+			networks.Add(subnet, prefix.Addr().Is6())
 			added++
+		}
+		if !usable {
+			return nil, fmt.Errorf("source %d contains no addresses", i+1)
 		}
 
 		d.logger.Info().
@@ -85,35 +98,44 @@ func (d *Downloader) Download(urls []string) (*domain.NetworkList, error) {
 }
 
 // downloadSingle downloads subnets from a single URL
-func (d *Downloader) downloadSingle(url string) ([]string, error) {
-	resp, err := d.httpClient.Get(url)
+func (d *Downloader) downloadSingle(source string) ([]string, error) {
+	u, err := url.Parse(source)
 	if err != nil {
-		return nil, fmt.Errorf("http request failed: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	var reader io.ReadCloser
+	if u.Scheme == "file" && u.Host == "" && strings.HasPrefix(u.Path, "/") {
+		reader, err = os.Open(u.Path)
+	} else {
+		var resp *http.Response
+		resp, err = d.httpClient.Get(source)
+		if err == nil {
+			reader = resp.Body
+			if resp.StatusCode != http.StatusOK {
+				reader.Close()
+				return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+			}
+		}
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	bounded := &io.LimitedReader{R: reader, N: (16 << 20) + 1}
 
 	subnets := make([]string, 0)
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(bounded)
 
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			subnets = append(subnets, line)
-		}
+		subnets = append(subnets, scanner.Text())
 	}
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
+	if bounded.N == 0 {
+		return nil, fmt.Errorf("source exceeds 16 MiB")
+	}
 	return subnets, nil
-}
-
-// isIPv6Subnet checks if a subnet is IPv6
-func isIPv6Subnet(subnet string) bool {
-	return strings.Contains(subnet, ":")
 }

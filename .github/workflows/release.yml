@@ -2,7 +2,7 @@ name: Release
 
 on:
   release:
-    types: [created]
+    types: [published]
 
 permissions:
   contents: write
@@ -24,31 +24,36 @@ jobs:
       - name: Build binaries
         run: |
           mkdir -p dist
-          VERSION=${GITHUB_REF#refs/tags/}
+          VERSION=${GITHUB_REF_NAME#v}
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$ ]]
           LDFLAGS="-X main.version=${VERSION}"
 
           # Linux AMD64
-          GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-amd64 cmd/main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-amd64 ./cmd
 
           # Linux ARM64
-          GOOS=linux GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-arm64 cmd/main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-arm64 ./cmd
 
           # Linux ARM
-          GOOS=linux GOARCH=arm go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-arm cmd/main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-arm ./cmd
 
           # Linux 386
-          GOOS=linux GOARCH=386 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-386 cmd/main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -ldflags="${LDFLAGS}" -o dist/traffic-guard-linux-386 ./cmd
 
-      - name: Create checksums
+      - name: Generate the release installer and checksums
         run: |
+          sed -e "s|@RELEASE_REPO@|$GITHUB_REPOSITORY|" \
+            -e "s|@RELEASE_TAG@|$GITHUB_REF_NAME|" install.sh > dist/install.sh
+          bash -n dist/install.sh
           cd dist
-          sha256sum * > checksums.txt
+          sha256sum traffic-guard-linux-* > checksums.txt
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/traffic-guard-*
+            dist/install.sh
             dist/checksums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

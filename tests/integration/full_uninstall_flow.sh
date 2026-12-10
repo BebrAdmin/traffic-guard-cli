@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN_PATH="${TRAFFIC_GUARD_BIN:-${ROOT_DIR}/bin/traffic-guard}"
-ANTISCANNER_URL="https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list"
-GOV_NETWORKS_URL="https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list"
+ANTISCANNER_URL="${ANTISCANNER_URL:-https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list}"
+GOV_NETWORKS_URL="${GOV_NETWORKS_URL:-https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list}"
 MANAGED_MARKER="# SCANNERS-BLOCK chain - managed by antiscan"
 
 log() {
@@ -47,25 +47,10 @@ build_binary_if_needed() {
     return
   fi
 
+  require_cmd go
   mkdir -p "$(dirname "${BIN_PATH}")"
   log "Building traffic-guard binary at ${BIN_PATH}"
   (cd "${ROOT_DIR}" && go build -o "${BIN_PATH}" ./cmd)
-}
-
-ensure_ufw_ssh_rule_if_needed() {
-  if ! command -v ufw >/dev/null 2>&1; then
-    return
-  fi
-
-  local ufw_status=""
-  ufw_status="$(ufw status 2>/dev/null || true)"
-
-  if grep -q "Status: active" <<<"${ufw_status}"; then
-    return
-  fi
-
-  log "UFW detected and inactive; ensuring SSH rule exists for safe activation"
-  ufw allow OpenSSH >/dev/null 2>&1 || ufw allow 22/tcp >/dev/null 2>&1 || true
 }
 
 assert_file_exists() {
@@ -179,7 +164,6 @@ assert_no_scanner_logs() {
 prepare_environment() {
   require_linux
   require_root
-  require_cmd go
   require_cmd iptables
   require_cmd ip6tables
   require_cmd iptables-save
@@ -188,7 +172,6 @@ prepare_environment() {
   require_cmd systemctl
 
   build_binary_if_needed
-  ensure_ufw_ssh_rule_if_needed
 
   log "Cleaning any previous test state"
   "${BIN_PATH}" uninstall --yes --remove-logs >/dev/null 2>&1 || true
@@ -222,9 +205,9 @@ run_full_install() {
     log "Skipping strict logging artifact presence checks: /etc/rsyslog.d is absent"
   fi
 
-  if command -v ufw >/dev/null 2>&1; then
-    assert_file_exists /etc/systemd/system/antiscan-move-rules.service
-  fi
+  local status
+  status=$("$BIN_PATH" status --verbose)
+  grep -Eq "^ +Autostart +Enabled$" <<<"$status" || fail "expected boot restoration after full"
 }
 
 run_uninstall_without_log_removal() {
@@ -240,7 +223,7 @@ run_uninstall_without_log_removal() {
   assert_ipset_not_exists SCANNERS-BLOCK-V4
   assert_ipset_not_exists SCANNERS-BLOCK-V6
 
-  assert_file_not_exists /etc/ipset.conf
+  if [[ -f /etc/ipset.conf ]] && grep -q "SCANNERS-BLOCK" /etc/ipset.conf; then fail "TrafficGuard entries remain in ipset.conf"; fi
   assert_file_not_exists /etc/systemd/system/antiscan-ipset-restore.service
   assert_file_not_exists /etc/systemd/system/antiscan-move-rules.service
   assert_file_not_exists /etc/systemd/system/antiscan-aggregate.service
@@ -278,6 +261,41 @@ run_remove_logs_subscenario() {
   assert_ipset_not_exists SCANNERS-BLOCK-V6
 }
 
+run_cli_lifecycle() {
+  log "Running CLI lifecycle with documentation addresses"
+  local tmp
+  tmp=$(mktemp -d)
+  printf '192.0.2.2\n2001:db8:40::2\n' >"$tmp/feed"
+  printf 'malformed\n' >"$tmp/invalid"
+  "$BIN_PATH" start custom -u "file://$tmp/feed" --enable-logging=false
+  ipset test SCANNERS-BLOCK-V4 192.0.2.2
+  ipset test SCANNERS-BLOCK-V6 2001:db8:40::2
+  "$BIN_PATH" stop
+  local status
+  status=$("$BIN_PATH" status)
+  { grep -Eq "^ +Protection +Inactive$" <<<"$status" && grep -Eq "^ +Autostart +Enabled$" <<<"$status"; } ||
+    fail "stop did not preserve the boot state"
+  "$BIN_PATH" restart
+  "$BIN_PATH" disable
+  "$BIN_PATH" update
+  status=$("$BIN_PATH" status)
+  { grep -Eq "^ +Protection +Active$" <<<"$status" && grep -Eq "^ +Autostart +Disabled$" <<<"$status"; } ||
+    fail "update changed the independent boot setting"
+  if "$BIN_PATH" full -u "file://$tmp/feed" -u "file://$tmp/invalid"; then
+    fail "a partially invalid download was accepted"
+  fi
+  ipset test SCANNERS-BLOCK-V4 192.0.2.2
+  ipset test SCANNERS-BLOCK-V6 2001:db8:40::2
+  "$BIN_PATH" enable
+  assert_chain_linked_v4
+  assert_chain_linked_v6
+  "$BIN_PATH" reset --yes
+  [[ -x $BIN_PATH ]]
+  [[ ! -e /etc/traffic-guard/profile.json ]]
+  rm -- "$tmp/feed" "$tmp/invalid"
+  rmdir -- "$tmp"
+}
+
 main() {
   trap cleanup EXIT
 
@@ -285,6 +303,7 @@ main() {
   run_full_install
   run_uninstall_without_log_removal
   run_remove_logs_subscenario
+  run_cli_lifecycle
 
   log "PASS: full -> uninstall integration flow succeeded"
 }
